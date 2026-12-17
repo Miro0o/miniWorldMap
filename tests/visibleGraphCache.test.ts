@@ -15,6 +15,16 @@ function fixture() {
 }
 
 describe('visible graph caching', () => {
+	it('keeps a single graph for every tree traversal scope and distinguishes hover links', () => {
+		const { model, settings, state } = fixture();
+		const cache = new VisibleGraphCache();
+		const tree = cache.get(model, { ...state, hoverHighlightMode: 'hierarchy-all' }, settings);
+		expect(cache.get(model, { ...state, hoverHighlightMode: 'hierarchy-parents' }, settings)).toBe(tree);
+		const links = cache.get(model, { ...state, hoverHighlightMode: 'all-links' }, settings);
+		expect(links).not.toBe(tree);
+		expect(cache.get(model, { ...state, hoverHighlightMode: 'none', pinNeedsHoverLinks: true }, settings)).toBe(links);
+	});
+
 	it('reuses graphs after label and irrelevant selection changes but retains selected outside detail', () => {
 		const { model, settings, state } = fixture();
 		const cache = new VisibleGraphCache();

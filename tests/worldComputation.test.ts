@@ -4,7 +4,7 @@ import workerSource from 'worker:../src/world/worldWorker.ts';
 import { WorldMapComputation } from '../src/world/WorldMapComputation';
 import { RadialLayoutCache } from '../src/world/RadialLayoutCache';
 import type { RadialLayout } from '../src/layout/radial/types';
-import { compute, type ComputationRequest, type ComputationResponse, type WorldSnapshot } from '../src/world/computation';
+import { compute, type ComputationProgress, type ComputationRequest, type ComputationResponse, type WorldSnapshot } from '../src/world/computation';
 import { buildWorldMap } from '../src/world/buildWorldMap';
 import { buildVisibleWorldGraph, defaultVisibleGraphState } from '../src/world/visibleGraph';
 import { DEFAULT_RADIAL_SETTINGS } from '../src/settings';
@@ -19,7 +19,7 @@ const snapshot: WorldSnapshot = {
 
 class FakeWorker {
 	static instances: FakeWorker[] = [];
-	onmessage: ((event: { data: ComputationResponse }) => void) | null = null;
+	onmessage: ((event: { data: ComputationResponse | ComputationProgress }) => void) | null = null;
 	onerror: ((event: { preventDefault(): void; message: string }) => void) | null = null;
 	onmessageerror: (() => void) | null = null;
 	postMessage = vi.fn<(request: ComputationRequest) => void>();
@@ -31,6 +31,77 @@ beforeEach(() => vi.stubGlobal('window', globalThis));
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); FakeWorker.instances = []; });
 
 describe('background world computation', () => {
+	it('keeps a long layout in the worker, forwards progress and handles a stall without rerunning on the UI thread', async () => {
+		vi.useFakeTimers();
+		vi.stubGlobal('Worker', FakeWorker);
+		const computation = new WorldMapComputation();
+		const model = buildWorldMap(snapshot.records.slice(0, 2), {}, {}, snapshot.settings);
+		const graph = buildVisibleWorldGraph(model, defaultVisibleGraphState(DEFAULT_RADIAL_SETTINGS));
+		const options = { ringSpacing: 1160, nodeSpacing: 144, swirlStrength: 0 };
+		const report = vi.fn();
+		const pending = computation.layout(graph, options, report);
+		const worker = FakeWorker.instances[0]!;
+		const { id } = worker.postMessage.mock.calls[0]![0];
+		await vi.advanceTimersByTimeAsync(45_000);
+		expect(worker.terminate).not.toHaveBeenCalled();
+		worker.onmessage!({ data: { id, stage: 'spacing' } });
+		expect(report).toHaveBeenCalledWith('spacing');
+		await vi.advanceTimersByTimeAsync(90_000);
+		expect(worker.terminate).not.toHaveBeenCalled();
+		const stalled = expect(pending).rejects.toThrow('timed out');
+		await vi.runAllTimersAsync();
+		await stalled;
+		expect(worker.terminate).toHaveBeenCalledOnce();
+		const retry = computation.layout(graph, options);
+		const next = FakeWorker.instances[1]!;
+		const request = next.postMessage.mock.calls[0]![0];
+		next.onmessage!({ data: { id: request.id, result: compute(request) } });
+		expect((await retry)?.positions.size).toBe(graph.nodes.length);
+		computation.dispose();
+	});
+
+	it('releases superseded layout work and ignores late replies from the old worker', async () => {
+		vi.stubGlobal('Worker', FakeWorker);
+		const computation = new WorldMapComputation();
+		const model = buildWorldMap(snapshot.records.slice(0, 2), {}, {}, snapshot.settings);
+		const graph = buildVisibleWorldGraph(model, defaultVisibleGraphState(DEFAULT_RADIAL_SETTINGS));
+		const options = { ringSpacing: 1160, nodeSpacing: 144, swirlStrength: 0 };
+		const old = computation.layout(graph, options);
+		computation.cancelLayout();
+		const next = computation.layout(graph, options);
+		const worker = FakeWorker.instances[0]!;
+		expect(worker.terminate).toHaveBeenCalledOnce();
+		worker.onerror!({ message: 'late error', preventDefault() {} });
+		expect(await old).toBeNull();
+		const current = FakeWorker.instances[1]!;
+		const request = current.postMessage.mock.calls[0]![0];
+		current.onmessage!({ data: { id: request.id, result: compute(request) } });
+		expect((await next)?.positions.size).toBe(graph.nodes.length);
+		computation.dispose();
+	});
+
+	it('keeps hover-only overlays out of both the worker transfer and the layout key', async () => {
+		vi.stubGlobal('Worker', FakeWorker);
+		const computation = new WorldMapComputation();
+		const model = buildWorldMap(snapshot.records.slice(0, 2), snapshot.resolved, {}, snapshot.settings);
+		const graph = buildVisibleWorldGraph(model, {
+			...defaultVisibleGraphState(DEFAULT_RADIAL_SETTINGS), hoverHighlightMode: 'all-links', linkLimit: 0, hiddenLegendItems: [],
+		});
+		expect(graph.hoverLinkEdges).toHaveLength(1);
+		const options = { ringSpacing: 1160, nodeSpacing: 144, swirlStrength: 0 };
+		const pending = computation.layout(graph, options);
+		const worker = FakeWorker.instances[0]!;
+		const request = worker.postMessage.mock.calls[0]![0];
+		if (request.type !== 'layout') throw Error('Expected a layout request');
+		expect(request.graph.hoverLinkEdges).toHaveLength(0);
+		expect(graph.hoverLinkEdges).toHaveLength(1);
+		worker.onmessage!({ data: { id: request.id, result: compute(request) } });
+		const layout = await pending;
+		expect(await computation.layout({ ...graph, hoverLinkEdges: [] }, options)).toEqual(layout);
+		expect(worker.postMessage).toHaveBeenCalledOnce();
+		computation.dispose();
+	});
+
 	it('reuses an identical refreshed graph after a mode switch and isolates cached coordinates', async () => {
 		vi.stubGlobal('Worker', FakeWorker);
 		const cache = new RadialLayoutCache();

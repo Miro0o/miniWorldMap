@@ -12,6 +12,11 @@ import { basename, compareWorldNodes, parentPath } from './buildWorldMap';
 import type { VisibleGraphState, VisibleWorldGraph, WorldEdge, WorldModel, WorldNode } from './types';
 import { ROOT_ID } from './types';
 
+/** Only this part of the highlight configuration changes graph membership. */
+export function needsHoverLinks(state: VisibleGraphState): boolean {
+	return hoverHighlightsNoteLinks(state.hoverHighlightMode) || state.pinNeedsHoverLinks;
+}
+
 export function defaultVisibleGraphState(settings: RadialSettings): VisibleGraphState {
 	const hiddenLegendItems = settings.hiddenLegendItems.slice();
 	const hidden = new Set(hiddenLegendItems);
@@ -180,9 +185,9 @@ function aggregateVisibleLinkEdges(
 	const wantsUnresolved = wantsInternal && !hidden.has('dashed-link');
 	const wantsExternalOverlay = !hidden.has('outside-link');
 	const wantsExternalNodes = !hidden.has('outside') || !hidden.has('outside-file');
-	const needsHoverLinks = hoverHighlightsNoteLinks(state.hoverHighlightMode) || state.pinNeedsHoverLinks;
+	const includeHoverLinks = needsHoverLinks(state);
 	const showExternal = state.showExternalLinks && rootId !== ROOT_ID && (wantsExternalNodes || wantsExternalOverlay);
-	if (!wantsInternal && !wantsUnresolved && !needsHoverLinks && !showExternal) {
+	if (!wantsInternal && !wantsUnresolved && !includeHoverLinks && !showExternal) {
 		return { linkEdges: [], hoverLinkEdges: [], externalNodes: [], externalHierarchyEdges: [] };
 	}
 
@@ -190,7 +195,7 @@ function aggregateVisibleLinkEdges(
 	const externalNodes = new Map<string, WorldNode>();
 	const externalHierarchyEdges: WorldEdge[] = [];
 	const externalLimit = state.showCompleteRoot
-		? MAX_EXTERNAL_LINK_ANCHOR_LIMIT
+		? Infinity
 		: clampNumber(
 				state.externalLinkAnchorLimit,
 				0,
@@ -245,13 +250,12 @@ function aggregateVisibleLinkEdges(
 		if (edge.unresolvedCount) return !hidden.has('dashed-link');
 		return !hidden.has('link');
 	};
-	const limit = state.showCompleteRoot
-		? MAX_LINK_LIMIT
-		: clampNumber(state.linkLimit, 0, MAX_LINK_LIMIT, settings.linkLimit);
-	const linkEdges = all.filter(allowsVisibleLink).slice(0, limit);
+	const eligible = all.filter(allowsVisibleLink);
+	const linkEdges = state.showCompleteRoot ? eligible
+		: eligible.slice(0, clampNumber(state.linkLimit, 0, MAX_LINK_LIMIT, settings.linkLimit));
 	const hoverLinkEdges = state.showCompleteRoot ? linkEdges : all.filter(allowsHoverLink);
 	const usedExternalIds = new Set<string>();
-	for (const edge of showExternal ? all.filter((e) => e.externalCount) : needsHoverLinks ? hoverLinkEdges : []) {
+	for (const edge of showExternal ? all.filter((e) => e.externalCount) : includeHoverLinks ? hoverLinkEdges : []) {
 		if (externalNodes.has(edge.source)) usedExternalIds.add(edge.source);
 		if (externalNodes.has(edge.target)) usedExternalIds.add(edge.target);
 	}
@@ -273,10 +277,10 @@ function applyNodeBudget(
 	settings: RadialSettings,
 	focusId: string | null,
 ): { nodes: WorldNode[]; hiddenNodeCount: number } {
-	if (state.showCompleteRoot && nodes.length <= MAX_RENDER_NODE_LIMIT) return { nodes, hiddenNodeCount: 0 };
-	const limit = state.showCompleteRoot
-		? MAX_RENDER_NODE_LIMIT
-		: clampNumber(state.nodeLimit, 200, MAX_RENDER_NODE_LIMIT, settings.renderNodeLimit);
+	// The settings sliders bound the atlas. Full current root includes the
+	// complete subtree before folding folder notes into their representatives.
+	if (state.showCompleteRoot) return { nodes, hiddenNodeCount: 0 };
+	const limit = clampNumber(state.nodeLimit, 200, MAX_RENDER_NODE_LIMIT, settings.renderNodeLimit);
 	if (nodes.length <= limit) return { nodes, hiddenNodeCount: 0 };
 
 	const candidates = nodes
@@ -284,11 +288,11 @@ function applyNodeBudget(
 		.sort((a, b) => nodeRenderScore(b, rootId, focusId, state.search) - nodeRenderScore(a, rootId, focusId, state.search));
 	const nodeById = new Map(nodes.map((node) => [node.id, node]));
 	const keep = new Set([rootId, focusId].filter((id): id is string => id !== null && id !== undefined));
-	addDirectFileChildren(model, rootId, keep, limit, state.showCompleteRoot ? 128 : 64);
+	addDirectFileChildren(model, rootId, keep, limit, 64);
 	for (const node of candidates) {
 		if (keep.size >= limit) break;
 		addWithAncestors(node.id, keep, nodeById, limit);
-		if (node.type === 'folder') addDirectFileChildren(model, node.id, keep, limit, state.showCompleteRoot ? 18 : 8);
+		if (node.type === 'folder') addDirectFileChildren(model, node.id, keep, limit, 8);
 	}
 	const kept = nodes.filter((node) => keep.has(node.id));
 	return { nodes: kept, hiddenNodeCount: Math.max(0, nodes.length - kept.length) };

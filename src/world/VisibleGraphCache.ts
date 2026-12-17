@@ -1,6 +1,6 @@
 import type { RadialSettings } from '../settings';
 import type { VisibleGraphState, VisibleWorldGraph, WorldModel } from './types';
-import { buildVisibleWorldGraph } from './visibleGraph';
+import { buildVisibleWorldGraph, needsHoverLinks } from './visibleGraph';
 
 /** Keep the render and legend-neutral graphs without retaining old vault snapshots. */
 export class VisibleGraphCache {
@@ -26,6 +26,10 @@ export class VisibleGraphCache {
 		const key = JSON.stringify({
 			...state,
 			labelVisibility: undefined,
+			// Only note-link availability affects graph materialization. Traversal
+			// scope and pin visibility are resolved by the interaction index.
+			hoverHighlightMode: needsHoverLinks(state),
+			pinNeedsHoverLinks: undefined,
 			selectedNodeId: selectionMatters ? state.selectedNodeId : null,
 			selectedLink: selectionMatters && state.selectedLink ? [state.selectedLink.source, state.selectedLink.target] : null,
 		});

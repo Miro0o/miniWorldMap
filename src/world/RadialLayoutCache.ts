@@ -2,14 +2,17 @@ import type { RadialLayout, RadialLayoutOptions } from '../layout/radial/types';
 import type { VisibleWorldGraph } from './types';
 
 /** A view retains its last two layouts across controller/mode changes.
- * Compare the complete input, including Map contents, after refreshing metadata.
+ * Compare every layout input after refreshing metadata. The graph's lookup
+ * map normally indexes the very same nodes that are already in the array.
  * Copies isolate the cache from renderer animation and caller mutations.
  */
 export class RadialLayoutCache {
 	private entries = new Map<string, RadialLayout>();
 
 	key(graph: VisibleWorldGraph, options: RadialLayoutOptions): string {
-		return JSON.stringify([graph, options], (_key, value: unknown) => value instanceof Map ? [...value] : value);
+		const { rootId, nodes, nodesById, hierarchyEdges, linkEdges } = graph;
+		const indexed = nodesById.size === nodes.length && nodes.every((node) => nodesById.get(node.id) === node);
+		return JSON.stringify([rootId, nodes, indexed ? null : [...nodesById], hierarchyEdges, linkEdges, options]);
 	}
 
 	get(key: string): RadialLayout | undefined {

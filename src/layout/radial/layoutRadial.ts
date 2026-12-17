@@ -1,5 +1,5 @@
 import type { VisibleWorldGraph, WorldNode } from '../../world/types';
-import type { RadialLayoutOptions, RadialLayout, RadialPoint, Metric, SpacingProfile, DepthRingStats, DepthLayoutPolicy, DepthLayoutProfile, RingItem, SectorRingLaneItem } from './types';
+import type { LayoutStage, RadialLayoutOptions, RadialLayout, RadialPoint, Metric, SpacingProfile, DepthRingStats, DepthLayoutPolicy, DepthLayoutProfile, RingItem, SectorRingLaneItem } from './types';
 import { clamp, maxLinkDegree, makePoint, nodeRadius, setPointSector, compareLayoutNode, maxRadius, computeLinkRoutes, radialLayoutBounds, shiftRadialLayout, anchorHomePositions, computeRings, labelArcPadding, normalizeAngle, smoothstep, labelCollisionPadding, deterministicPairAngle, shortestAngleDelta, blendAngles, medianNumber, deterministicUnitOffset, averageAngles } from './geometry';
 import { MIN_RING_SPACING, MAX_RING_SPACING, MIN_NODE_SPACING, MAX_NODE_SPACING, RING_JAGGED_BAND_FACTOR, RING_JAGGED_OUTER_FACTOR, RING_JAGGED_INNER_FACTOR } from './types';
 import { ROOT_ID } from '../../world/types';
@@ -15,7 +15,7 @@ import { ensureBandCapacity } from './bandCapacity';
 export { DEFAULT_RING_SPACING, MIN_RING_SPACING, MAX_RING_SPACING, DEFAULT_NODE_SPACING, MIN_NODE_SPACING, MAX_NODE_SPACING } from './types';
 export type { RadialPoint, RadialRing, RadialRoute, RadialLayout, RadialLayoutOptions } from './types';
 
-export function layoutRadialGraph(graph: VisibleWorldGraph, options: RadialLayoutOptions): RadialLayout {
+export function layoutRadialGraph(graph: VisibleWorldGraph, options: RadialLayoutOptions, progress?: (stage: LayoutStage) => void): RadialLayout {
 	const baseRingGap = clamp(options.ringSpacing, MIN_RING_SPACING, MAX_RING_SPACING);
 	const baseNodeGap = clamp(options.nodeSpacing, MIN_NODE_SPACING, MAX_NODE_SPACING);
 	const padding = 340;
@@ -77,6 +77,7 @@ export function layoutRadialGraph(graph: VisibleWorldGraph, options: RadialLayou
 	const spinSpeed = clamp(options.swirlStrength, 0, 100) / 100;
 	const swirlStrength = spinSpeed > 0.001 ? clamp(0.24 + spinSpeed * 0.34, 0.24, 0.58) : 0;
 	arrangeHierarchySectors(positions, graph, swirlStrength);
+	progress?.('spacing');
 	if (!compactHierarchyBands(positions, graph, ringTargets, baseRingGap, baseNodeGap)) {
 		const initialOuter = maxRadius(positions);
 		enforceOuterHierarchyContinuity(positions, graph, spacing);
@@ -95,6 +96,7 @@ export function layoutRadialGraph(graph: VisibleWorldGraph, options: RadialLayou
 		placeExternalShells(externalGroups, externalFiles, positions, graph, nodesById, outerRadius, maxTreeDepth, spacing, maxDegree),
 	);
 	const routeMaxDepth = Math.max(1, ...[...positions.values()].map((point) => Math.max(0, Math.round(point.depth || 0))));
+	progress?.('routing');
 	const routeBundle = computeLinkRoutes(
 		graph.linkEdges,
 		positions,

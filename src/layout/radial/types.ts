@@ -79,6 +79,8 @@ export interface RadialLayout {
 	readableZoom?: number;
 }
 
+export type LayoutStage = 'spacing' | 'routing';
+
 export interface RadialLayoutOptions {
 	ringSpacing: number;
 	nodeSpacing: number;

@@ -15,7 +15,7 @@ class TestLabel {
 	remove(): void {}
 }
 
-type LabelRenderer = Pick<RadialRenderer, 'setView' | 'resize'> & {
+type LabelRenderer = Pick<RadialRenderer, 'setView' | 'resize' | 'refreshLabelStyle'> & {
 	labelElements: Map<string, TestLabel>;
 	active: RadialActiveState;
 	buildNodes(graph: VisibleWorldGraph, layout: RadialLayout): void;
@@ -103,19 +103,21 @@ describe('automatic radial labels', () => {
 		expect(r.labelElements.has('Hub')).toBe(false);
 	});
 
-	it('reserves hovered and pinned names before automatic folders, independent of zoom', () => {
+	it('reserves space for active and pinned names but hides both if they collide', () => {
 		const r = renderer([
 			{ node: node('Folder', 'folder'), x: 0 },
 			{ node: node('Hovered'), x: 0 },
-			{ node: node('Pinned'), x: 0 },
+			{ node: node('Pinned'), x: 1000 },
 		]);
 		r.active.activeNodeId = 'Hovered';
 		r.active.pinnedNodeIds.add('Pinned');
 		r.setView(0, 0, 0.001);
+		expect(r.labelElements.size).toBe(0);
+		r.setView(0, 0, 0.1);
 		expect([...r.labelElements.keys()].sort()).toEqual(['Hovered', 'Pinned']);
 	});
 
-	it('preserves root, focus and highlighted labels in hover-only mode across zoom, pan and resize', () => {
+	it('gives the highlighted name priority over unrelated root and focus names in hover-only mode', () => {
 		const r = renderer([
 			{ node: node('Folder', 'folder'), x: 0 },
 			{ node: node('Root', 'folder'), x: -10000 },
@@ -126,7 +128,59 @@ describe('automatic radial labels', () => {
 		r.updateLabels('hover');
 		r.setView(500, 0, 0.001);
 		r.resize(900, 700);
+		expect([...r.labelElements.keys()]).toEqual(['Related']);
+		r.setView(500, 0, 0.01);
 		expect([...r.labelElements.keys()].sort()).toEqual(['Focus', 'Related', 'Root']);
+	});
+
+	it('replaces ordinary labels with highlighted ones and restores them at the same zoom', () => {
+		const r = renderer([
+			{ node: node('Folder', 'folder'), x: 0 },
+			{ node: node('Focus'), x: 12000 },
+			{ node: node('Active'), x: 0 },
+			{ node: node('Parent'), x: 12000 },
+		], { focusId: 'Focus' });
+		r.setView(0, 0, 0.01);
+		const normal = [...r.labelElements.keys()].sort();
+		expect(normal).toEqual(['Focus', 'Folder']);
+		r.active.activeNodeId = 'Active';
+		r.active.labelNodes.add('Parent');
+		r.active.dimOthers = true;
+		r.updateLabels();
+		expect([...r.labelElements.keys()].sort()).toEqual(['Active', 'Parent']);
+		r.active = emptyActiveState();
+		r.updateLabels();
+		expect([...r.labelElements.keys()].sort()).toEqual(normal);
+	});
+
+	it('reuses font widths across pan, zoom and hover, then refreshes them on a style change', () => {
+		const r = renderer([{ node: node('iiiiiiii'), x: 0 }, { node: node('llllllll'), x: 3600 }]);
+		let width = 3;
+		const measureText = vi.fn(() => ({ width }));
+		const ownerDocument = {
+			defaultView: { getComputedStyle: () => ({ fontFamily: 'sans-serif', getPropertyValue: () => '' }) },
+			createElement: () => ({ getContext: () => ({ measureText }) }),
+		};
+		Object.assign(r, { labelRoot: { ownerDocument, createDiv: () => new TestLabel() } });
+		const highlighted = { ...emptyActiveState(), hasActive: true, labelNodes: new Set(['iiiiiiii', 'llllllll']) };
+		r.active = highlighted;
+		r.setView(0, 0, 0.01);
+		expect(r.labelElements.size).toBe(2);
+		const measured = measureText.mock.calls.length;
+		expect(measured).toBeGreaterThan(0);
+		r.setView(10, 0, 0.01);
+		r.setView(10, 0, 0.011);
+		r.active = emptyActiveState();
+		r.updateLabels();
+		r.active = highlighted;
+		r.updateLabels();
+		expect(r.labelElements.size).toBe(2);
+		expect(measureText).toHaveBeenCalledTimes(measured);
+		width = 10;
+		r.refreshLabelStyle();
+		expect(r.labelElements.size).toBe(0);
+		r.setView(0, 0, 0.1);
+		expect(r.labelElements.size).toBe(2);
 	});
 
 	it('does not let offscreen or unrevealed folders suppress a visible note', () => {

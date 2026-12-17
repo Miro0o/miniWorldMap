@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RADIAL_SETTINGS } from '../src/settings';
+import { DEFAULT_RADIAL_SETTINGS, MAX_LINK_LIMIT, MAX_RENDER_NODE_LIMIT } from '../src/settings';
 import { layoutRadialGraph, type RadialLayout } from '../src/layout/radial/layoutRadial';
 import { buildWorldMap } from '../src/world/buildWorldMap';
 import { ROOT_ID, type VisibleWorldGraph } from '../src/world/types';
@@ -14,6 +14,31 @@ const records = [
 	{ path: 'Outside/Other.md', basename: 'Other', kind: 'note' as const },
 	{ path: '.obsidian/Hidden.md', basename: 'Hidden', kind: 'note' as const },
 ];
+
+it('includes a full root beyond both atlas slider maxima, keeping the atlas budget independent', () => {
+	const count = MAX_RENDER_NODE_LIMIT + 3;
+	const notes = Array.from({ length: count }, (_, i) => ({
+		path: `Item-${i}.md`, basename: `Item-${i}`, kind: 'note' as const,
+	}));
+	const links: Record<string, Record<string, number>> = {};
+	for (let i = 0; i < MAX_LINK_LIMIT + 5; i++) {
+		const source = notes[i % count]!.path;
+		const target = notes[(i + 1 + Math.floor(i / count)) % count]!.path;
+		(links[source] ??= {})[target] = 1;
+	}
+	const world = buildWorldMap(notes, links, {}, DEFAULT_RADIAL_SETTINGS);
+	const state = { ...defaultVisibleGraphState(DEFAULT_RADIAL_SETTINGS), nodeLimit: 200, linkLimit: 1,
+		hiddenLegendItems: [], showLinkOverlay: true };
+	const full = buildVisibleWorldGraph(world, { ...state, showCompleteRoot: true });
+	expect(full.hiddenNodeCount).toBe(0);
+	expect(full.nodes).toHaveLength(count + 1);
+	expect(full.hierarchyEdges).toHaveLength(count);
+	expect(full.linkEdges).toHaveLength(MAX_LINK_LIMIT + 5);
+	expect(full.hoverLinkEdges).toBe(full.linkEdges);
+	const atlas = buildVisibleWorldGraph(world, state);
+	expect(atlas.nodes.length).toBeLessThanOrEqual(200);
+	expect(atlas.linkEdges.length).toBeLessThanOrEqual(1);
+});
 
 function model(overrides: Partial<typeof DEFAULT_RADIAL_SETTINGS> = {}) {
 	const settings = { ...DEFAULT_RADIAL_SETTINGS, ignoreFolders: [...DEFAULT_RADIAL_SETTINGS.ignoreFolders, '.obsidian'], ...overrides };

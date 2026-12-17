@@ -4,7 +4,8 @@ self.onmessage = (event: MessageEvent<ComputationRequest>) => {
 	const task = event.data;
 	let response: ComputationResponse;
 	try {
-		response = { id: task.id, result: compute(task) };
+		const result = compute(task, task.reportProgress ? (stage) => self.postMessage({ id: task.id, stage }) : undefined);
+		response = { id: task.id, result };
 	} catch (error) {
 		response = { id: task.id, error: error instanceof Error ? error.message : String(error) };
 	}

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.3
+
+- Show every node and eligible note link under **Full current root**, even when the map exceeds the atlas limits.
+- Keep the previous map visible while the new layout loads, show progress in English or Chinese, and restore the previous view if navigation fails.
+- Improve branch spacing and hide overlapping labels while keeping highlighted nodes and routes visible.
+- Make hovering, selecting, panning, and zooming on large 2D maps more responsive by reusing geometry and drawing dense labels in a background worker when available.
+- Fix selection and pinning of the vault root and recover the 2D map after a WebGL context loss.
+
 ## 0.5.2
 
 - Merge emoji-decorated folders with matching child notes in the 2D map, such as `📚 Topic/Topic.md`, while preserving original display names and file paths.

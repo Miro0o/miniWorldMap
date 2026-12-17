@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { compactHierarchyBands } from '../src/layout/radial/compactBands';
 import { ensureBandCapacity } from '../src/layout/radial/bandCapacity';
 import { solveBandConstraints } from '../src/layout/radial/bandConstraints';
-import { makePoint, setPointSector } from '../src/layout/radial/geometry';
+import { makePoint, setPointSector, unwrapAngleNear } from '../src/layout/radial/geometry';
 import type { RadialLayout, RadialPoint } from '../src/layout/radial/types';
 import type { VisibleWorldGraph, WorldFileRecord } from '../src/world/types';
 import { completeGraph, edgesThroughNodes, hierarchyCrossings, overlappingNodes, sectorViolations } from './helpers/radialFixtures';
@@ -65,6 +65,24 @@ function stretchedLayout(graph: VisibleWorldGraph, visualRadius: number): Radial
 }
 
 describe('compact hierarchy bands', () => {
+	it('opens outward corridors on opposite sides for the largest sibling branches', () => {
+		const records: WorldFileRecord[] = [];
+		for (const folder of ['A', 'B', 'C']) {
+			for (let i = 0; i < (folder === 'C' ? 3 : 25); i++) {
+				records.push({ path: `Trunk/${folder}/part${i}.md`, basename: `part${i}`, kind: 'note' });
+			}
+		}
+		for (let i = 0; i < 10; i++) records.push({ path: `Trunk/leaf${i}.md`, basename: `leaf${i}`, kind: 'note' });
+		const graph = completeGraph(records);
+		const layout = stretchedLayout(graph, 6);
+		expect(compactHierarchyBands(layout.positions, graph, new Map(), 1160, 144)).toBe(true);
+		const center = layout.positions.get('Trunk')!.angle;
+		const siblings = [...layout.positions].filter(([, point]) => point.depth === 2)
+			.sort(([, a], [, b]) => unwrapAngleNear(a.angle, center) - unwrapAngleNear(b.angle, center));
+		expect(new Set([siblings[0]![0], siblings[siblings.length - 1]![0]])).toEqual(new Set(['Trunk/A', 'Trunk/B']));
+		expect(hierarchyCrossings(graph, layout)).toEqual([]);
+	});
+
 	it.each([6, 64, 'mixed'] as const)('opens mixed forks and keeps disjoint bands with node radius %s', (visualRadius) => {
 		const graph = crowdedTree();
 		const layout = stretchedLayout(graph, visualRadius === 'mixed' ? 6 : visualRadius);
@@ -186,6 +204,18 @@ describe('compact hierarchy bands', () => {
 });
 
 describe('band angle constraints', () => {
+	it('distributes slack across a loose row within the feasible angular interval', () => {
+		const bounds = [
+			{ a: 0, b: 1, base: 0.2, extra: 0 },
+			{ a: 1, b: 2, base: 0.2, extra: 0 },
+			{ a: 2, b: 0, base: -3, extra: 0 },
+		];
+		const angles = solveBandConstraints(3, bounds, 6, [], new Float64Array([1, 3, 5]))!;
+		expect(angles[2]! - angles[0]!).toBeCloseTo(3);
+		expect(angles[1]! - angles[0]!).toBeCloseTo(1.5);
+		for (const { a, b, base } of bounds) expect(angles[b]! - angles[a]!).toBeGreaterThanOrEqual(base - 1e-8);
+	});
+
 	it('centers a family while neighboring descendants yield within their spacing bounds', () => {
 		const constraints = [
 			{ a: 0, b: 1, base: -0.7, extra: 0 }, { a: 1, b: 0, base: -0.7, extra: 0 },

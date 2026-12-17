@@ -48,6 +48,7 @@ export function compactHierarchyBands(
 		group.sort((a, b) => parent.depth === 0
 			? positions.get(a)!.sectorStart! - positions.get(b)!.sectorStart!
 			: unwrapAngleNear(positions.get(a)!.angle, parent.angle) - unwrapAngleNear(positions.get(b)!.angle, parent.angle));
+		if (parent.depth > 0 && group.length > 2) balanceBranches(group, children, graph);
 	}
 	const ids: string[] = [];
 	const levels = new Map<number, number[]>();
@@ -91,30 +92,21 @@ export function compactHierarchyBands(
 		}
 		requiredRadii.set(depth, Math.max(baseBands.get(depth)!.radius, demand / ((TAU - SEAM_GAP) * 0.85)));
 	}
-	const depths = [...requiredRadii.keys()].sort((a, b) => a - b);
-	const steps = new Map<number, number>();
-	let outer = 0, previousStep = 0;
-	for (const depth of depths) {
-		const step = Math.max(previousStep, requiredRadii.get(depth)! - outer);
-		steps.set(depth, step); outer += step; previousStep = step;
-	}
-	// Share an abrupt capacity jump with preceding bands. Sparse inner levels
-	// retain smaller radii, while no later band collapses onto its predecessor.
-	for (let i = depths.length - 1; i > 0; i--) {
-		const depth = depths[i]!, previous = depths[i - 1]!;
-		steps.set(previous, Math.max(steps.get(previous)!, steps.get(depth)! / 2));
-	}
+	const depths = [...requiredRadii.keys()];
+	// Share each level's circumference demand across the steps leading
+	// to it. A crowded middle row must not set a huge minimum gap on every
+	// subsequent (often nearly empty) row.
+	const step = Math.max(...depths.map((depth) => requiredRadii.get(depth)! / depth));
 	const rootAngle = root.angle, rootSectorStart = root.sectorStart;
 	let scale = 1;
 	// A failed corridor fit asks for more circumference, rather than reducing
 	// the requested sibling clearance. All depth bands expand together.
 	for (let attempt = 0; attempt < 6; attempt++, scale *= 1.4) {
 		const bands = new Map<number, Band>([[0, { radius: 0, min: 0, max: 0 }]]);
-		let radius = 0;
+		const gap = step * scale;
 		for (const depth of depths) {
-			const step = steps.get(depth)! * scale;
-			radius += step;
-			bands.set(depth, { radius, min: radius - step * 0.4, max: radius + step * 0.4 });
+			const radius = depth * gap;
+			bands.set(depth, { radius, min: radius - gap * 0.4, max: radius + gap * 0.4 });
 		}
 		if (placeInBands(bands)) return true;
 	}
@@ -170,7 +162,11 @@ export function compactHierarchyBands(
 		// Each row keeps its seam gap, but its endpoints may shift slightly relative
 		// to the neighboring rows while the parent/fan centers settle.
 		const angularSpan = TAU - SEAM_GAP / 2;
-		const angles = solveBandConstraints(ids.length, constraints, angularSpan, families);
+		const preferred = new Float64Array(ids.length);
+		for (const row of levels.values()) {
+			for (let i = 0; i < row.length; i++) preferred[row[i]!] = (i + 0.5) * angularSpan / row.length;
+		}
+		const angles = solveBandConstraints(ids.length, constraints, angularSpan, families, preferred);
 		if (!angles) return false;
 		const start = (rootSectorStart ?? -Math.PI / 2) + SEAM_GAP / 4;
 		for (let i = 0; i < points.length; i++) {
@@ -203,6 +199,19 @@ export function compactHierarchyBands(
 		for (const [depth, band] of bands) ringTargets.set(depth, band.radius);
 		return true;
 	}
+}
+
+/** Put large branches on alternating sides of the fan. Adjacent heavy
+ * branches otherwise compete for the same outward corridor on every later
+ * ring. Preserve the root sectors, sibling contiguity and relative leaf order. */
+function balanceBranches(group: string[], children: Map<string, string[]>, graph: VisibleWorldGraph): void {
+	const branches = group.filter((id) => children.has(id));
+	if (!branches.length) return;
+	const leaves = group.filter((id) => !children.has(id));
+	branches.sort((a, b) => graph.nodesById.get(b)!.descendantCount - graph.nodesById.get(a)!.descendantCount);
+	let left = 0, right = group.length - 1;
+	for (let i = 0; i < branches.length; i++) group[i % 2 ? right-- : left++] = branches[i]!;
+	for (const leaf of leaves) group[left++] = leaf;
 }
 
 function compactBandTargets(levels: Map<number, number[]>, points: RadialPoint[], ringGap: number, nodeGap: number): Map<number, Band> {

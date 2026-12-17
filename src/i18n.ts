@@ -228,6 +228,11 @@ const STRINGS: Record<string, Record<Language, string>> = {
 	'legend.unresolvedLinks.desc': { en: 'Links involving unresolved targets', zh: '包含未解析目标的链接' },
 
 	'loading.radial': { en: 'Building map…', zh: '构建地图…' },
+	'loading.radialLayout': { en: 'Placing {nodes} nodes and {links} note links…', zh: '正在排布 {nodes} 个节点和 {links} 条笔记链接…' },
+	'loading.radialSpacing': { en: 'Adjusting spacing between {nodes} nodes…', zh: '正在调整 {nodes} 个节点的间距…' },
+	'loading.radialRouting': { en: 'Drawing {links} note links…', zh: '正在绘制 {links} 条笔记链接…' },
+	'loading.radialFailed': { en: 'Could not load the 2D map. Try rebuilding it.', zh: '2D 地图加载失败，请重试或点击重建。' },
+	'loading.radialContext': { en: 'Waiting for the graphics context to recover…', zh: '正在等待图形渲染恢复…' },
 	'loading.3d': { en: 'Building map…', zh: '构建地图…' },
 	'2d.searchPlaceholder': { en: 'Search notes or folders, press Enter to locate…', zh: '搜索笔记或文件夹，回车定位…' },
 	'search.folder': { en: 'Folder', zh: '文件夹' },

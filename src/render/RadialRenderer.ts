@@ -1,11 +1,7 @@
 import {
 	BufferAttribute,
-	BufferGeometry,
-	Color,
 	LineBasicMaterial,
 	LineSegments,
-	Mesh,
-	MeshBasicMaterial,
 	OrthographicCamera,
 	Points,
 	Scene,
@@ -15,124 +11,31 @@ import {
 import type { LabelVisibility } from '../settings';
 import type { RadialLayout, RadialPoint, RadialRoute } from '../layout/radial/layoutRadial';
 import { ROOT_ID, type VisibleWorldGraph, type WorldEdge, type WorldNode } from '../world/types';
+import { emptyActiveState, type RadialActiveState } from '../world/radialActiveState';
 import { RADIAL_NODE_FRAGMENT_SHADER, RADIAL_NODE_VERTEX_SHADER } from './shaders';
 import { SpatialIndex, type SpatialBounds } from './SpatialIndex';
-import { RadialLabelOccupancy, radialLabelBounds } from './radialLabelPlacement';
+import { RadialLabelPlanner, type RadialLabelFont } from './radialLabelPlacement';
+import { RadialGeometry } from './RadialGeometry';
+import { RadialRingGuides } from './RadialRingGuides';
+import { RadialLabelLayer } from './RadialLabelLayer';
+import { RadialHighlightMesh, type EdgeVisual } from './RadialHighlightMesh';
+import { PALETTES, edgeColor, nodeColors, nodeShapeCode, nodeShapeKind, nodeShapeScale,
+	radialNodeColorKind, radialFallbackBackground, type RadialPalette, type RadialResolvedScheme } from './radialAppearance';
+import { MIN_RADIAL_ZOOM, MAX_RADIAL_ZOOM, NODE_BASE_POINT, nodePointSize, nodeScreenScale, nodeSizeContrast,
+	nodeVisualPointSize, nodeMinPoint, nodeMaxPoint, clampNumber, edgeZoomDetail } from './radialScale';
 
-// Default floor for ordinary maps; larger layouts get room to zoom past their overview.
-export const MIN_RADIAL_ZOOM = 0.00001;
-export const MAX_RADIAL_ZOOM = 6;
-const NODE_BASE_POINT = 4.8;
-// Labels intentionally progress faster than geometry zoom so large maps reveal
-// their important names without requiring several extra wheel gestures.
-const LABEL_REVEAL_ACCELERATION = 2.2;
+export { MIN_RADIAL_ZOOM, MAX_RADIAL_ZOOM } from './radialScale';
+export { radialEdgeHighlightKind, radialNodeColorKind, radialNodeShapeKind, radialFallbackBackground,
+	type RadialNodeColorKind, type RadialNodeShapeKind, type RadialResolvedScheme, type RadialEdgeHighlightKind } from './radialAppearance';
+export { emptyActiveState, type RadialActiveState } from '../world/radialActiveState';
 
-export interface RadialActiveState {
-	hasActive: boolean;
-	dimOthers: boolean;
-	activeNodeId: string | null;
-	activeLinkId: string | null;
-	relatedNodes: Set<string>;
-	highlightedEdges: Set<string>;
-	labelNodes: Set<string>;
-	pinnedNodeIds: Set<string>;
-}
-
-interface EdgeVisual {
-	key: string;
-	edge: WorldEdge;
-	points: { x: number; y: number }[];
-}
-
-export type RadialResolvedScheme = 'day' | 'night';
-export type RadialEdgeHighlightKind = 'hierarchy' | 'note-link' | 'outside-link' | 'unresolved-link';
-export type RadialNodeColorKind = 'root' | 'folder' | 'folder-note' | 'note' | 'outside-group' | 'outside-note' | 'unresolved';
-export type RadialNodeShapeKind = 'root-ring' | 'folder-outline' | 'folder-note-solid' | 'note-dot' | 'outside-diamond' | 'outside-ring' | 'unresolved-cross';
-
-interface RadialPalette {
-	bg: string;
-	ring: string;
-	tree: string;
-	link: string;
-	externalGroup: string;
-	externalNote: string;
-	externalLink: string;
-	unresolved: string;
-	unresolvedLink: string;
-	highlightHierarchy: string;
-	highlightNoteLink: string;
-	highlightOutsideLink: string;
-	highlightUnresolvedLink: string;
-	folder: string;
-	folderMeta: string;
-	note: string;
-	root: string;
-	ringOpacity: number;
-	treeOpacity: number;
-	linkOpacity: number;
-	externalLinkOpacity: number;
-	highlightOpacity: number;
-	nodeScale: number;
-	maxLabels: number;
-}
-
-const PALETTES: Record<RadialResolvedScheme, RadialPalette> = {
-	day: {
-		bg: '#f8fafc',
-		ring: '#aeb7c5',
-		tree: '#5679a6',
-		link: '#8c7da5',
-		externalGroup: '#8b70c2',
-		externalNote: '#e99a2f',
-		externalLink: '#a78350',
-		unresolved: '#d66376',
-		unresolvedLink: '#af7883',
-		highlightHierarchy: '#1e4b91',
-		highlightNoteLink: '#805087',
-		highlightOutsideLink: '#916016',
-		highlightUnresolvedLink: '#ab485f',
-		folder: '#788395',
-		folderMeta: '#4479de',
-		note: '#8a79cf',
-		root: '#3568d4',
-		ringOpacity: 0.22,
-		treeOpacity: 0.7,
-		linkOpacity: 0.34,
-		externalLinkOpacity: 0.34,
-		highlightOpacity: 0.98,
-		nodeScale: 0.32,
-		maxLabels: 170,
-	},
-	night: {
-		bg: '#10131a',
-		ring: '#4d586f',
-		tree: '#8fafd6',
-		link: '#8d7aa9',
-		externalGroup: '#c2abe7',
-		externalNote: '#ffc064',
-		externalLink: '#b29368',
-		unresolved: '#f493a3',
-		unresolvedLink: '#ba8795',
-		highlightHierarchy: '#c1d6f2',
-		highlightNoteLink: '#ab92ca',
-		highlightOutsideLink: '#cba877',
-		highlightUnresolvedLink: '#d2a0ac',
-		folder: '#b2bac7',
-		folderMeta: '#82aaff',
-		note: '#c8baf2',
-		root: '#82a1ff',
-		ringOpacity: 0.25,
-		treeOpacity: 0.59,
-		linkOpacity: 0.36,
-		externalLinkOpacity: 0.36,
-		highlightOpacity: 0.98,
-		nodeScale: 0.32,
-		maxLabels: 300,
-	},
-};
-
-export function radialFallbackBackground(scheme: RadialResolvedScheme): string {
-	return PALETTES[scheme].bg;
+enum Change {
+	Draw = 1,
+	Labels = 2,
+	Selection = 4,
+	Zoom = 8,
+	Camera = 16,
+	Reveal = 32,
 }
 
 export class RadialRenderer {
@@ -142,18 +45,19 @@ export class RadialRenderer {
 
 	private scene = new Scene();
 	private labelRoot: HTMLElement;
-	private ringSegments: LineSegments | null = null;
-	private hierarchySegments: LineSegments<BufferGeometry, LineBasicMaterial> | null = null;
-	private linkSegments: LineSegments<BufferGeometry, LineBasicMaterial> | null = null;
+	private ringSegments: RadialRingGuides | null = null;
+	private hierarchySegments: LineSegments<RadialGeometry, LineBasicMaterial> | null = null;
+	private linkSegments: LineSegments<RadialGeometry, LineBasicMaterial> | null = null;
 	private linkBaseOpacity = PALETTES.night.linkOpacity;
-	private highlightSegments: Mesh | null = null;
+	private highlightSegments: RadialHighlightMesh | null = null;
 	private nodePoints: Points | null = null;
-	private nodeGeometry: BufferGeometry | null = null;
+	private nodeGeometry: RadialGeometry | null = null;
 	private nodeMaterial: ShaderMaterial | null = null;
 	private nodeIds: string[] = [];
-	private rankedLabelNodes: { node: WorldNode; point: RadialPoint; score: number }[] = [];
+	private labelPlanner: RadialLabelPlanner | null = null;
+	private labelLayer: RadialLabelLayer | null = null;
+	private highlightFont?: RadialLabelFont;
 	private labelElements = new Map<string, HTMLElement>();
-	private edgeVisuals = new Map<string, EdgeVisual>();
 	private allEdgeVisuals = new Map<string, EdgeVisual>();
 	private nodeHitIndex: SpatialIndex<WorldNode> | null = null;
 	private edgeHitIndex: SpatialIndex<EdgeVisual> | null = null;
@@ -170,17 +74,17 @@ export class RadialRenderer {
 	private scheme: RadialResolvedScheme = 'night';
 	private background = PALETTES.night.bg;
 	private revealFrame = 0;
+	private fadeTimer = 0;
+	private contextOverlay: HTMLElement | null = null;
 	private revealOverlay: HTMLElement | null = null;
 	private renderBatchDepth = 0;
-	private pendingRender = false;
-	private pendingLabelUpdate = false;
-	private pendingHighlightRebuild = false;
+	private pendingChanges = 0;
 	private showRingGuides = false;
 	private revealDepthLimit = Number.POSITIVE_INFINITY;
 	private currentLabelVisibility: LabelVisibility = 'auto';
-	private sceneAppearance: { scheme: RadialResolvedScheme; showRingGuides: boolean; revealDepthLimit: number; pixelRatio: number } | null = null;
+	private sceneAppearance: { scheme: RadialResolvedScheme; showRingGuides: boolean; pixelRatio: number } | null = null;
 
-	constructor(private container: HTMLElement) {
+	constructor(private container: HTMLElement, private contextMessage: () => string) {
 		this.container.addClass('is-radial-preparing');
 		this.renderer = new WebGLRenderer({ antialias: true, alpha: false });
 		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -189,11 +93,25 @@ export class RadialRenderer {
 		this.domElement.classList.add('mwm-radial-canvas');
 		this.domElement.tabIndex = 0;
 		container.appendChild(this.domElement);
+		this.domElement.addEventListener('webglcontextlost', this.onContextLost);
+		this.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
 		this.labelRoot = container.createDiv({ cls: 'mwm-radial-labels' });
 		this.camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 5000);
 		this.camera.position.set(0, 0, 1000);
 		this.camera.lookAt(0, 0, 0);
 	}
+
+	private readonly onContextLost = (event: Event) => {
+		event.preventDefault();
+		this.contextOverlay ??= this.container.createDiv({ cls: 'mwm-radial-loading', text: this.contextMessage() });
+	};
+
+	// Three restores its resources first. Render a frame even when the pointer stays still.
+	private readonly onContextRestored = () => {
+		this.contextOverlay?.remove();
+		this.contextOverlay = null;
+		this.render();
+	};
 
 	setTheme(scheme: RadialResolvedScheme, background = radialFallbackBackground(scheme)): boolean {
 		const schemeChanged = this.scheme !== scheme;
@@ -201,6 +119,7 @@ export class RadialRenderer {
 		if (!schemeChanged && !backgroundChanged) return false;
 		this.scheme = scheme;
 		this.background = background;
+		if (schemeChanged) this.highlightFont = undefined;
 		this.renderer.setClearColor(this.background, 1);
 		if (schemeChanged && this.nodeMaterial) {
 			const pixelScale = this.nodeMaterial.uniforms['uPixelScale'];
@@ -216,11 +135,10 @@ export class RadialRenderer {
 		this.graph = graph;
 		this.layout = layout;
 		this.showRingGuides = showRingGuides;
-		this.currentLabelVisibility = labelVisibility;
 		if (geometryChanged) this.rebuildHitIndexes(graph, layout);
 		const appearance = this.sceneAppearance;
 		if (geometryChanged || !appearance || appearance.scheme !== this.scheme
-			|| appearance.showRingGuides !== showRingGuides || appearance.revealDepthLimit !== this.revealDepthLimit
+			|| appearance.showRingGuides !== showRingGuides
 			|| appearance.pixelRatio !== Math.min(window.devicePixelRatio || 1, 2)) {
 			this.rebuildSceneObjects(labelVisibility);
 		} else {
@@ -238,10 +156,12 @@ export class RadialRenderer {
 			return { minX: point.x, minY: point.y, maxX: point.x, maxY: point.y };
 		});
 		this.allEdgeVisuals.clear();
-		for (const edge of [...graph.hierarchyEdges, ...graph.linkEdges, ...graph.hoverLinkEdges]) {
-			if (this.allEdgeVisuals.has(edge.id)) continue;
-			const visual = this.edgeVisual(edge, layout);
-			if (visual) this.allEdgeVisuals.set(edge.id, visual);
+		for (const edges of new Set([graph.hierarchyEdges, graph.linkEdges, graph.hoverLinkEdges])) {
+			for (const edge of edges) {
+				if (this.allEdgeVisuals.has(edge.id)) continue;
+				const visual = this.edgeVisual(edge, layout);
+				if (visual) this.allEdgeVisuals.set(edge.id, visual);
+			}
 		}
 		this.edgeHitIndex = null;
 		if (this.linkPickingEnabled) this.ensureEdgeHitIndex();
@@ -270,51 +190,38 @@ export class RadialRenderer {
 
 	private rebuildSceneObjects(labelVisibility = this.currentLabelVisibility): void {
 		if (!this.graph || !this.layout) return;
-		this.edgeVisuals.clear();
 		this.disposeObjects();
 		this.buildRings();
-		this.buildEdges(this.graph.hierarchyEdges, this.layout, 'hierarchy');
-		this.buildEdges(this.graph.linkEdges, this.layout, 'links');
-		for (const edge of this.graph.hoverLinkEdges) {
-			if (!this.edgeRevealVisible(edge, this.layout)) continue;
-			if (this.edgeVisuals.has(edge.id)) continue;
-			const visual = this.allEdgeVisuals.get(edge.id);
-			if (visual) this.edgeVisuals.set(visual.key, visual);
-		}
+		this.buildEdges(this.graph.hierarchyEdges, 'hierarchy');
+		this.buildEdges(this.graph.linkEdges, 'links');
 		this.buildNodes(this.graph, this.layout);
-		this.setActive(this.active, labelVisibility);
+		this.currentLabelVisibility = labelVisibility;
+		this.invalidate(Change.Selection | Change.Labels | Change.Reveal);
 		this.sceneAppearance = { scheme: this.scheme, showRingGuides: this.showRingGuides,
-			revealDepthLimit: this.revealDepthLimit, pixelRatio: Math.min(window.devicePixelRatio || 1, 2) };
+			pixelRatio: Math.min(window.devicePixelRatio || 1, 2) };
 	}
 
 	resize(width: number, height: number): void {
-		this.width = Math.max(1, Math.floor(width));
-		this.height = Math.max(1, Math.floor(height));
+		const w = Math.max(1, Math.floor(width)), h = Math.max(1, Math.floor(height));
+		if (w === this.width && h === this.height) return;
+		this.width = w;
+		this.height = h;
 		this.renderer.setSize(this.width, this.height, false);
 		this.camera.left = -this.width / 2;
 		this.camera.right = this.width / 2;
 		this.camera.top = this.height / 2;
 		this.camera.bottom = -this.height / 2;
-		this.applyCamera();
-		this.updateLabels();
-		this.render();
+		this.invalidate(Change.Camera | Change.Labels);
 	}
 
 	setView(centerX: number, centerY: number, zoom: number): void {
+		const nextZoom = this.clampZoom(zoom);
+		if (this.centerX === centerX && this.centerY === centerY && this.zoom === nextZoom) return;
 		const previousZoom = this.zoom;
 		this.centerX = Number.isFinite(centerX) ? centerX : 0;
 		this.centerY = Number.isFinite(centerY) ? centerY : 0;
-		this.zoom = this.clampZoom(zoom);
-		const zoomChanged = this.zoom !== previousZoom;
-		if (zoomChanged) {
-			this.updateNodeScale();
-			this.updateEdgeDim();
-		}
-		this.applyCamera();
-		const rebuiltHighlights = zoomChanged && this.active.highlightedEdges.size > 0;
-		if (rebuiltHighlights) this.rebuildHighlights();
-		this.updateLabels();
-		this.render();
+		this.zoom = nextZoom;
+		this.invalidate(Change.Camera | Change.Labels | (this.zoom !== previousZoom ? Change.Zoom : 0));
 	}
 
 	getView(): { centerX: number; centerY: number; zoom: number } {
@@ -330,10 +237,13 @@ export class RadialRenderer {
 
 	showLoadingMask(text: string): void {
 		cancelAnimationFrame(this.revealFrame);
-		this.revealDepthLimit = Number.POSITIVE_INFINITY;
+		this.setRevealDepthLimit(Infinity);
 		this.container.removeClass('is-radial-revealing');
 		this.container.removeClass('is-radial-depth-revealing');
-		this.container.addClass('is-radial-preparing');
+		// Keep the committed scene visible and interactive while the next
+		// layout is computing. Only initial startup needs an opaque mask.
+		if (this.graph) this.container.removeClass('is-radial-preparing');
+		else this.container.addClass('is-radial-preparing');
 		this.ensureRevealOverlay(text);
 	}
 
@@ -352,18 +262,7 @@ export class RadialRenderer {
 		if (this.renderBatchDepth <= 0) return;
 		this.renderBatchDepth--;
 		if (this.renderBatchDepth !== 0) return;
-		if (this.pendingHighlightRebuild) {
-			this.pendingHighlightRebuild = false;
-			this.rebuildHighlights();
-		}
-		if (this.pendingLabelUpdate) {
-			this.pendingLabelUpdate = false;
-			this.updateLabels(this.currentLabelVisibility);
-		}
-		if (this.pendingRender) {
-			this.pendingRender = false;
-			this.render();
-		}
+		if (this.pendingChanges) this.flush();
 	}
 
 	fitToLayout(rootId: string | null = null): boolean {
@@ -394,11 +293,8 @@ export class RadialRenderer {
 		}
 		const duration = durMs > 0 ? durMs : clampNumber(680 + depths.length * 165, 1150, 3600);
 		let lastIndex = 0;
-		this.container.addClass('is-radial-preparing');
-		this.container.removeClass('is-radial-depth-revealing');
 		this.setRevealDepthLimit(depths[0] ?? 0);
 		this.ensureRevealOverlay(text);
-		this.render();
 		this.container.removeClass('is-radial-preparing');
 		this.container.addClass('is-radial-depth-revealing');
 		this.fadeRevealOverlay();
@@ -421,19 +317,55 @@ export class RadialRenderer {
 	}
 
 	setActive(active: RadialActiveState, labelVisibility: LabelVisibility): void {
+		const changed = this.active !== active;
+		if (!changed && labelVisibility === this.currentLabelVisibility) return;
 		this.active = active;
-		this.updateNodeDim();
-		this.updateEdgeDim();
-		this.rebuildHighlights();
-		this.updateLabels(labelVisibility);
-		this.render();
+		this.currentLabelVisibility = labelVisibility;
+		this.invalidate(Change.Labels | (changed ? Change.Selection : 0));
+	}
+
+	refreshLabelStyle(): void {
+		this.highlightFont = undefined;
+		if (this.labelLayer?.releaseCanvas() || this.active.hasActive) this.invalidate(Change.Labels);
 	}
 
 	render(): void {
-		if (this.renderBatchDepth > 0) {
-			this.pendingRender = true;
-			return;
+		this.invalidate(Change.Draw);
+	}
+
+	private invalidate(changes: number): void {
+		this.pendingChanges |= changes;
+		if (!(this.renderBatchDepth > 0)) this.flush();
+	}
+
+	/** Commit only the resources affected by this batch, against its final
+	 * camera and selection. A drag never touches the highlight buffers. */
+	private flush(): void {
+		const changes = this.pendingChanges;
+		this.pendingChanges = 0;
+		if (changes & Change.Reveal) {
+			const limit = this.revealDepthLimit + 0.001;
+			this.nodeGeometry?.reveal(limit);
+			this.hierarchySegments?.geometry.reveal(limit);
+			this.linkSegments?.geometry.reveal(limit);
 		}
+		if (changes & Change.Camera) this.applyCamera();
+		if (changes & (Change.Camera | Change.Reveal)) {
+			if (this.layout) this.ringSegments?.update(this.layout, { ...this.getView(), width: this.width, height: this.height }, this.revealDepthLimit);
+		}
+		if (changes & Change.Zoom) this.updateNodeScale();
+		if (changes & (Change.Selection | Change.Zoom)) this.updateEdgeDim();
+		if (changes & Change.Selection) this.updateNodeDim();
+		if (changes & (Change.Selection | Change.Reveal)) {
+			if (!this.highlightSegments && this.active.highlightedEdges.size) {
+				this.highlightSegments = new RadialHighlightMesh(this.palette());
+				this.scene.add(this.highlightSegments);
+			}
+			this.highlightSegments?.select(this.active.highlightedEdges, this.allEdgeVisuals, this.zoom, this.revealDepthLimit + 0.001);
+		} else if (changes & Change.Zoom) {
+			this.highlightSegments?.updateWidth(this.zoom);
+		}
+		if (changes & Change.Labels) this.updateLabels();
 		this.renderer.render(this.scene, this.camera);
 	}
 
@@ -475,7 +407,7 @@ export class RadialRenderer {
 		if (!includeLinks) return { nodeId: null, edge: null };
 		let bestEdge: { edge: WorldEdge; distance: number } | null = null;
 		for (const visual of this.ensureEdgeHitIndex().query(world.x, world.y, Math.max(10, 8 / this.zoom))) {
-			if (!this.edgeVisuals.has(visual.key)) continue;
+			if (visual.depth > this.revealDepthLimit + 0.001) continue;
 			const distance = distanceToPolyline(world, visual.points);
 			if (distance <= Math.max(10, 8 / this.zoom) && (!bestEdge || distance < bestEdge.distance)) {
 				bestEdge = { edge: visual.edge, distance };
@@ -490,12 +422,15 @@ export class RadialRenderer {
 
 	dispose(): void {
 		cancelAnimationFrame(this.revealFrame);
+		this.domElement.removeEventListener('webglcontextlost', this.onContextLost);
+		this.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
 		this.disposeObjects();
 		this.renderer.dispose();
+		window.clearTimeout(this.fadeTimer);
+		this.contextOverlay?.remove();
 		this.revealOverlay?.remove();
 		this.domElement.remove();
 		this.labelRoot.remove();
-		this.edgeVisuals.clear();
 		this.allEdgeVisuals.clear();
 		this.nodeHitIndex = null;
 		this.edgeHitIndex = null;
@@ -508,6 +443,7 @@ export class RadialRenderer {
 	}
 
 	private ensureRevealOverlay(text: string): void {
+		window.clearTimeout(this.fadeTimer);
 		if (!this.revealOverlay) {
 			this.revealOverlay = this.container.createDiv({ cls: 'mwm-radial-loading gx-mask-text', text });
 			return;
@@ -533,7 +469,8 @@ export class RadialRenderer {
 		if (!this.revealOverlay) return;
 		const overlay = this.revealOverlay;
 		overlay.addClass('is-fading');
-		window.setTimeout(() => {
+		window.clearTimeout(this.fadeTimer);
+		this.fadeTimer = window.setTimeout(() => {
 			if (this.revealOverlay !== overlay) return;
 			overlay.remove();
 			this.revealOverlay = null;
@@ -544,7 +481,7 @@ export class RadialRenderer {
 		const next = Number.isFinite(limit) ? limit : Number.POSITIVE_INFINITY;
 		if (this.revealDepthLimit === next) return;
 		this.revealDepthLimit = next;
-		this.rebuildSceneObjects(this.currentLabelVisibility);
+		this.invalidate(Change.Reveal | Change.Labels);
 	}
 
 	private applyCamera(): void {
@@ -554,56 +491,32 @@ export class RadialRenderer {
 	}
 
 	private buildRings(): void {
-		if (!this.showRingGuides || !this.layout?.rings.length) {
-			this.ringSegments = null;
-			return;
-		}
-		const positions: number[] = [];
-		const colors: number[] = [];
-		const color = new Color(this.palette().ring);
-		const centerX = Number.isFinite(this.layout.centerX) ? this.layout.centerX : 0;
-		const centerY = Number.isFinite(this.layout.centerY) ? this.layout.centerY : 0;
-		for (const ring of this.layout.rings) {
-			if (ring.depth > this.revealDepthLimit) continue;
-			if (!Number.isFinite(ring.radius) || ring.radius <= 0) continue;
-			pushRingSegments(positions, colors, color, centerX, centerY, ring.radius, ring.depth, -3);
-		}
-		if (positions.length === 0) {
-			this.ringSegments = null;
-			return;
-		}
-		this.ringSegments = new LineSegments(
-			makeLineGeometry(positions, colors),
-			new LineBasicMaterial({
-				vertexColors: true,
-				transparent: true,
-				opacity: this.palette().ringOpacity,
-				depthWrite: false,
-			}),
-		);
+		if (!this.showRingGuides || !this.layout?.rings.length) return;
+		this.ringSegments = new RadialRingGuides(this.palette());
 		this.scene.add(this.ringSegments);
+		this.pendingChanges |= Change.Camera;
 	}
 
-	private buildEdges(edges: WorldEdge[], layout: RadialLayout, kind: 'hierarchy' | 'links'): void {
+	private buildEdges(edges: WorldEdge[], kind: 'hierarchy' | 'links'): void {
 		const visuals: EdgeVisual[] = [];
 		let componentCount = 0;
 		const palette = this.palette();
 		for (const edge of edges) {
-			if (!this.edgeRevealVisible(edge, layout)) continue;
 			const visual = this.allEdgeVisuals.get(edge.id);
 			if (!visual) continue;
-			this.edgeVisuals.set(visual.key, visual);
 			visuals.push(visual);
 			componentCount += Math.max(0, visual.points.length - 1) * 6;
 		}
 		// Write the final GPU arrays directly instead of growing JS arrays and
 		// copying them. Vertex order, coordinates and colors are unchanged.
+		const geometry = new RadialGeometry(componentCount / 3);
 		const positions = new Float32Array(componentCount);
 		const colors = new Float32Array(componentCount);
 		let offset = 0;
 		const z = kind === 'hierarchy' ? -1 : -2;
 		for (const visual of visuals) {
 			const color = edgeColor(visual.edge, kind, palette);
+			geometry.depths.fill(visual.depth, offset / 3, offset / 3 + (visual.points.length - 1) * 2);
 			for (let i = 0; i < visual.points.length - 1; i++) {
 				const a = visual.points[i]!;
 				const b = visual.points[i + 1]!;
@@ -619,8 +532,10 @@ export class RadialRenderer {
 				offset += 6;
 			}
 		}
+		geometry.setAttribute('position', new BufferAttribute(positions, 3));
+		geometry.setAttribute('color', new BufferAttribute(colors, 3));
 		const line = new LineSegments(
-			makeLineGeometry(positions, colors),
+			geometry,
 			new LineBasicMaterial({
 				vertexColors: true,
 				transparent: true,
@@ -640,14 +555,8 @@ export class RadialRenderer {
 	private buildNodes(graph: VisibleWorldGraph, layout: RadialLayout): void {
 		const palette = this.palette();
 		const colorsByKind = nodeColors(palette);
-		const visibleNodes = graph.nodes.filter((node) => this.pointRevealVisible(layout.positions.get(node.id)));
-		this.rankedLabelNodes = visibleNodes
-			.map((node) => {
-				const point = layout.positions.get(node.id);
-				return point ? { node, point, score: labelScore(node, point, graph) } : null;
-			})
-			.filter((item): item is { node: WorldNode; point: RadialPoint; score: number } => item !== null)
-			.sort((a, b) => labelPriority(b.node, graph) - labelPriority(a.node, graph) || b.score - a.score);
+		const visibleNodes = graph.nodes.filter((node) => layout.positions.has(node.id));
+		this.labelPlanner = new RadialLabelPlanner(graph, layout.positions, visibleNodes);
 		const positions = new Float32Array(visibleNodes.length * 3);
 		const colors = new Float32Array(visibleNodes.length * 3);
 		const sizes = new Float32Array(visibleNodes.length);
@@ -655,8 +564,10 @@ export class RadialRenderer {
 		const shapes = new Float32Array(visibleNodes.length);
 		const dim = new Float32Array(visibleNodes.length).fill(1);
 		this.nodeIds = visibleNodes.map((node) => node.id);
+		const geometry = new RadialGeometry(visibleNodes.length);
 		visibleNodes.forEach((node, index) => {
 			const point = layout.positions.get(node.id);
+			geometry.depths[index] = point!.depth;
 			const kind = radialNodeColorKind(node, graph.rootId);
 			const color = colorsByKind[kind];
 			positions[index * 3] = point?.x ?? 0;
@@ -669,7 +580,7 @@ export class RadialRenderer {
 			ghost[index] = kind === 'outside-note' || kind === 'outside-group' || kind === 'unresolved' ? 1 : 0;
 			shapes[index] = nodeShapeCode(nodeShapeKind(kind));
 		});
-		this.nodeGeometry = new BufferGeometry();
+		this.nodeGeometry = geometry;
 		this.nodeGeometry.setAttribute('position', new BufferAttribute(positions, 3));
 		this.nodeGeometry.setAttribute('color', new BufferAttribute(colors, 3));
 		this.nodeGeometry.setAttribute('aSize', new BufferAttribute(sizes, 1));
@@ -742,47 +653,6 @@ export class RadialRenderer {
 		if (maxPoint) maxPoint.value = nodeMaxPoint(this.zoom) * pixelRatio;
 	}
 
-	private rebuildHighlights(): void {
-		if (this.renderBatchDepth > 0) {
-			this.pendingHighlightRebuild = true;
-			return;
-		}
-		if (this.highlightSegments) {
-			this.scene.remove(this.highlightSegments);
-			this.highlightSegments.geometry.dispose();
-			if (Array.isArray(this.highlightSegments.material)) this.highlightSegments.material.forEach((m) => m.dispose());
-			else this.highlightSegments.material.dispose();
-			this.highlightSegments = null;
-		}
-		const positions: number[] = [];
-		const colors: number[] = [];
-		const palette = this.palette();
-		const zoom = this.zoom;
-		for (const key of this.active.highlightedEdges) {
-			const visual = this.edgeVisuals.get(key);
-			if (!visual) continue;
-			const color = edgeHighlightColor(visual.edge, palette);
-			for (let i = 0; i < visual.points.length - 1; i++) {
-				const a = visual.points[i];
-				const b = visual.points[i + 1];
-				if (!a || !b) continue;
-				pushSegmentBand(positions, colors, color, a, b, highlightWidthPx(visual.edge, zoom) / zoom, 2);
-			}
-		}
-		this.highlightSegments = new Mesh(
-			makeMeshGeometry(positions, colors),
-			new MeshBasicMaterial({
-				vertexColors: true,
-				transparent: true,
-				opacity: palette.highlightOpacity,
-				depthWrite: false,
-				depthTest: false,
-			}),
-		);
-		this.highlightSegments.renderOrder = 1;
-		this.scene.add(this.highlightSegments);
-	}
-
 	private edgeVisual(edge: WorldEdge, layout: RadialLayout): EdgeVisual | null {
 		const source = layout.positions.get(edge.source);
 		const target = layout.positions.get(edge.target);
@@ -790,15 +660,10 @@ export class RadialRenderer {
 		const route = layout.routes.get(edge.id);
 		return {
 			key: edge.id,
+			depth: Math.max(source.depth, target.depth),
 			edge,
 			points: routePoints(source, target, route),
 		};
-	}
-
-	private edgeRevealVisible(edge: WorldEdge, layout: RadialLayout): boolean {
-		const source = layout.positions.get(edge.source);
-		const target = layout.positions.get(edge.target);
-		return this.pointRevealVisible(source) && this.pointRevealVisible(target);
 	}
 
 	private pointRevealVisible(point: RadialPoint | null | undefined): point is RadialPoint {
@@ -807,91 +672,12 @@ export class RadialRenderer {
 
 	private updateLabels(labelVisibility: LabelVisibility = this.currentLabelVisibility): void {
 		this.currentLabelVisibility = labelVisibility;
-		if (this.renderBatchDepth > 0) {
-			this.pendingLabelUpdate = true;
-			return;
-		}
-		if (!this.graph || !this.layout) return;
-		const directIds = new Set<string>();
-		const addDirect = (id: string | null | undefined) => {
-			if (id !== null && id !== undefined) directIds.add(id);
-		};
-		for (const id of this.active.labelNodes) addDirect(id);
-		for (const id of this.active.pinnedNodeIds) addDirect(id);
-		addDirect(this.active.activeNodeId);
-		addDirect(ROOT_ID);
-		addDirect(this.graph.rootId);
-		addDirect(this.graph.focusId);
-		const ranked = this.rankedLabelNodes
-			.map(({ node, point }) => {
-				const screen = this.worldToScreen(point.x, point.y);
-				const visible = screen.x >= -160 && screen.y >= -80 && screen.x <= this.width + 160 && screen.y <= this.height + 120;
-				return visible ? { node, point, screen } : null;
-			})
-			.filter((item): item is { node: WorldNode; point: RadialPoint; screen: { x: number; y: number } } => item !== null)
-			.map((item, rank) => ({ ...item, rank }));
-		const denominator = Math.max(1, ranked.length - 1);
-		const viewportScale = clampNumber(Math.sqrt(Math.max(1, this.width * this.height)) / 1050, 0.65, 1.8);
-		const revealZoom = labelRevealZoom(this.zoom);
-		const zoomCapacity = 40 + smoothstep(0.035, 0.42, revealZoom) * 64 + smoothstep(0.36, 1.3, revealZoom) * 112 + smoothstep(1.1, 6, revealZoom) * 72;
-		const autoBudget =
-			labelVisibility === 'auto'
-				? Math.round(Math.min(this.palette().maxLabels, Math.max(0, zoomCapacity * viewportScale)))
-				: 0;
-		let autoShown = 0;
-		const shownIds = new Set<string>();
-		const occupied = new RadialLabelOccupancy();
-		// Reserve space for roots, hovered/selected nodes and pins before automatic names.
-		const ordered = [...ranked.filter(({ node }) => directIds.has(node.id)), ...ranked.filter(({ node }) => !directIds.has(node.id))];
-		for (const { node, point, screen, rank } of ordered) {
-			const direct = directIds.has(node.id);
-			if (!direct && autoShown >= autoBudget) continue;
-			const rootNode = node.id === this.graph.rootId || node.id === ROOT_ID;
-			const folder = node.type === 'folder';
-			const leading = rank < 36;
-			const scale = labelScreenScale(this.zoom) * (rootNode ? 1.18 : point.nodeRadius >= 24 ? 1.1 : point.nodeRadius >= 15 ? 1.04 : 1);
-			const fontSize = Math.max(rootNode ? 14 : 9.5, 12 * scale);
-			const maxWidth = Math.round(rootNode ? Math.max(200, 240 * scale) : (folder ? 210 : leading ? 196 : 180) * scale);
-			const visualNodeRadius = Math.max(5, nodeVisualPointSize(point.nodeRadius, this.palette().nodeScale, this.zoom) * 0.62);
-			const labelOffset = Math.max(9, visualNodeRadius + 6 * scale);
-			// Notes need more room in the overview; folders claim the available space first.
-			const padding = direct || folder ? 4 : 6 + (1 - smoothstep(0.04, 0.45, revealZoom)) * 12;
-			const bounds = radialLabelBounds(node.title, screen.x, screen.y + labelOffset, fontSize, maxWidth, padding);
-			if (bounds.maxX < 0 || bounds.minX > this.width || bounds.maxY < 0 || bounds.minY > this.height) continue;
-			if (!direct && occupied.intersects(bounds)) continue;
-			occupied.add(bounds);
-			// Screen space decides eligibility, even at tiny world-space zoom values.
-			// Zoom still raises emphasis as the user moves closer.
-			const strength = direct
-				? 1
-				: Math.max(folder ? 0.76 : 0.5, zoomLabelStrength(node, point, this.zoom, rank, denominator, this.graph, this.width, this.height));
-			if (!direct) autoShown++;
-			const labelClasses = ['mwm-radial-label'];
-			if (rootNode) labelClasses.push('is-root');
-			if (!rootNode && (leading || node.type === 'folder')) labelClasses.push('is-strong');
-			shownIds.add(node.id);
-			let label = this.labelElements.get(node.id);
-			if (!label) {
-				label = this.labelRoot.createDiv();
-				this.labelElements.set(node.id, label);
-			}
-			label.className = labelClasses.join(' ');
-			if (label.textContent !== node.title) label.setText(node.title);
-			this.labelRoot.appendChild(label);
-			label.style.fontSize = `${fontSize.toFixed(2)}px`;
-			label.style.maxWidth = `${maxWidth}px`;
-			label.style.opacity = String(rootNode ? 1 : direct ? 0.96 : Math.min(0.9, 0.22 + strength * 0.68));
-			label.style.transform = `translate3d(${screen.x.toFixed(1)}px, ${(screen.y + labelOffset).toFixed(1)}px, 0)`;
-			if (this.active.dimOthers && !directIds.has(node.id) && !this.active.relatedNodes.has(node.id)) {
-				label.style.opacity = String(Math.min(Number(label.style.opacity) || 1, 0.34));
-				label.addClass('is-dim');
-			}
-		}
-		for (const [id, label] of this.labelElements) {
-			if (shownIds.has(id)) continue;
-			label.remove();
-			this.labelElements.delete(id);
-		}
+		if (!this.graph || !this.layout || !this.labelPlanner) return;
+		this.labelLayer ??= new RadialLabelLayer(this.labelRoot, this.labelElements);
+		if (this.active.hasActive) this.highlightFont ??= this.labelLayer.measureHighlightFont();
+		const view = { ...this.getView(), width: this.width, height: this.height };
+		const labels = this.labelPlanner.plan(view, this.active, labelVisibility, this.palette(), this.revealDepthLimit + 0.001, this.highlightFont);
+		this.labelLayer.draw(labels, view, this.active.labelNodes);
 	}
 
 	private disposeObjects(): void {
@@ -909,170 +695,10 @@ export class RadialRenderer {
 		this.nodePoints = null;
 		this.nodeGeometry = null;
 		this.nodeMaterial = null;
-		this.rankedLabelNodes = [];
-		this.labelElements.clear();
-		this.labelRoot.empty();
+		this.nodeIds = [];
+		this.labelPlanner = null;
+		this.labelLayer?.reset();
 	}
-}
-
-export function emptyActiveState(): RadialActiveState {
-	return {
-		hasActive: false,
-		dimOthers: false,
-		activeNodeId: null,
-		activeLinkId: null,
-		relatedNodes: new Set(),
-		highlightedEdges: new Set(),
-		labelNodes: new Set(),
-		pinnedNodeIds: new Set(),
-	};
-}
-
-function makeLineGeometry(positions: number[] | Float32Array, colors: number[] | Float32Array): BufferGeometry {
-	const geometry = new BufferGeometry();
-	geometry.setAttribute('position', new BufferAttribute(positions instanceof Float32Array ? positions : new Float32Array(positions), 3));
-	geometry.setAttribute('color', new BufferAttribute(colors instanceof Float32Array ? colors : new Float32Array(colors), 3));
-	return geometry;
-}
-
-function makeMeshGeometry(positions: number[], colors: number[]): BufferGeometry {
-	const geometry = makeLineGeometry(positions, colors);
-	geometry.computeBoundingSphere();
-	return geometry;
-}
-
-function pushRingSegments(
-	positions: number[],
-	colors: number[],
-	color: Color,
-	centerX: number,
-	centerY: number,
-	radius: number,
-	depth: number,
-	z: number,
-): void {
-	const steps = Math.max(96, Math.ceil(radius / 16));
-	const dashEvery = Math.max(3, Math.round(steps / 72));
-	const phase = depth % 2 === 0 ? 0 : dashEvery;
-	for (let step = 0; step < steps; step++) {
-		if (((step + phase) % (dashEvery * 2)) >= dashEvery) continue;
-		const a0 = (step / steps) * Math.PI * 2;
-		const a1 = ((step + 1) / steps) * Math.PI * 2;
-		positions.push(centerX + Math.cos(a0) * radius, centerY + Math.sin(a0) * radius, z);
-		positions.push(centerX + Math.cos(a1) * radius, centerY + Math.sin(a1) * radius, z);
-		pushColor(colors, color, 1);
-		pushColor(colors, color, 1);
-	}
-}
-
-function pushSegmentBand(
-	positions: number[],
-	colors: number[],
-	color: Color,
-	a: { x: number; y: number },
-	b: { x: number; y: number },
-	width: number,
-	z: number,
-): void {
-	const dx = b.x - a.x;
-	const dy = b.y - a.y;
-	const length = Math.hypot(dx, dy);
-	if (!Number.isFinite(length) || length <= 0.001) return;
-	const half = Math.max(0.1, width * 0.5);
-	const nx = (-dy / length) * half;
-	const ny = (dx / length) * half;
-	const vertices = [
-		[a.x + nx, a.y + ny, z],
-		[a.x - nx, a.y - ny, z],
-		[b.x - nx, b.y - ny, z],
-		[a.x + nx, a.y + ny, z],
-		[b.x - nx, b.y - ny, z],
-		[b.x + nx, b.y + ny, z],
-	];
-	for (const vertex of vertices) {
-		positions.push(vertex[0]!, vertex[1]!, vertex[2]!);
-		pushColor(colors, color, 1);
-	}
-}
-
-function pushColor(colors: number[], color: Color, alpha: number): void {
-	void alpha;
-	colors.push(color.r, color.g, color.b);
-}
-
-function nodeColors(palette: RadialPalette): Record<RadialNodeColorKind, Color> {
-	return {
-		root: new Color(palette.root),
-		folder: new Color(palette.folder),
-		'folder-note': new Color(palette.folderMeta),
-		note: new Color(palette.note),
-		'outside-group': new Color(palette.externalGroup),
-		'outside-note': new Color(palette.externalNote),
-		unresolved: new Color(palette.unresolved),
-	};
-}
-
-export function radialNodeColorKind(node: WorldNode, rootId: string): RadialNodeColorKind {
-	if (node.id === rootId) return 'root';
-	if (node.type === 'unresolved') return 'unresolved';
-	if (node.externalProxy) return 'outside-note';
-	if (node.type === 'external') return 'outside-group';
-	if (node.type === 'folder' && node.representativeFile) return 'folder-note';
-	if (node.type === 'folder') return 'folder';
-	return 'note';
-}
-
-
-export function radialNodeShapeKind(node: WorldNode, rootId: string): RadialNodeShapeKind {
-	return nodeShapeKind(radialNodeColorKind(node, rootId));
-}
-
-function nodeShapeKind(kind: RadialNodeColorKind): RadialNodeShapeKind {
-	if (kind === 'folder') return 'folder-outline';
-	if (kind === 'folder-note') return 'folder-note-solid';
-	if (kind === 'root') return 'root-ring';
-	if (kind === 'outside-group') return 'outside-diamond';
-	if (kind === 'outside-note') return 'outside-ring';
-	if (kind === 'unresolved') return 'unresolved-cross';
-	return 'note-dot';
-}
-
-function nodeShapeCode(shape: RadialNodeShapeKind): number {
-	if (shape === 'folder-outline') return 1;
-	if (shape === 'folder-note-solid') return 2;
-	if (shape === 'root-ring') return 3;
-	if (shape === 'outside-diamond') return 4;
-	if (shape === 'outside-ring') return 5;
-	if (shape === 'unresolved-cross') return 6;
-	return 0;
-}
-
-function nodeShapeScale(kind: RadialNodeColorKind): number {
-	if (kind === 'root') return 1.3;
-	if (kind === 'folder' || kind === 'folder-note') return 1.18;
-	if (kind === 'outside-group' || kind === 'outside-note' || kind === 'unresolved') return 1.12;
-	return 1;
-}
-
-function edgeColor(edge: WorldEdge, kind: 'hierarchy' | 'links', palette: RadialPalette): Color {
-	if (edge.unresolvedCount) return new Color(palette.unresolvedLink);
-	if (edge.externalCount) return new Color(kind === 'links' ? palette.externalLink : palette.externalGroup);
-	return new Color(kind === 'hierarchy' ? palette.tree : palette.link);
-}
-
-function edgeHighlightColor(edge: WorldEdge, palette: RadialPalette): Color {
-	const kind = radialEdgeHighlightKind(edge);
-	if (kind === 'unresolved-link') return new Color(palette.highlightUnresolvedLink);
-	if (kind === 'outside-link') return new Color(palette.highlightOutsideLink);
-	if (kind === 'hierarchy') return new Color(palette.highlightHierarchy);
-	return new Color(palette.highlightNoteLink);
-}
-
-export function radialEdgeHighlightKind(edge: WorldEdge): RadialEdgeHighlightKind {
-	if (edge.unresolvedCount || edge.type === 'unresolved-link') return 'unresolved-link';
-	if (edge.externalCount || edge.type === 'external-hierarchy') return 'outside-link';
-	if (edge.type === 'hierarchy') return 'hierarchy';
-	return 'note-link';
 }
 
 function revealDepths(graph: VisibleWorldGraph, layout: RadialLayout, rootId: string): number[] {
@@ -1142,166 +768,4 @@ function distanceToSegment(point: { x: number; y: number }, a: { x: number; y: n
 	if (len <= 1e-6) return Math.hypot(point.x - a.x, point.y - a.y);
 	const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / len));
 	return Math.hypot(point.x - (a.x + dx * t), point.y - (a.y + dy * t));
-}
-
-function edgeZoomDetail(zoom: number): number {
-	return smoothstep(Math.log2(0.005), Math.log2(0.5), Math.log2(zoom));
-}
-
-function highlightWidthPx(edge: WorldEdge, zoom: number): number {
-	if (radialEdgeHighlightKind(edge) === 'unresolved-link') return 1.6;
-	if (edge.type === 'hierarchy' || edge.type === 'external-hierarchy') return 1.6 + 0.6 * edgeZoomDetail(zoom);
-	return 1.8;
-}
-
-function labelPriority(node: WorldNode, graph: VisibleWorldGraph): number {
-	if (node.id === ROOT_ID || node.id === graph.rootId || node.id === graph.focusId) return 4;
-	if (node.type === 'folder') return 3;
-	if (node.type === 'external') return 2;
-	if (node.type === 'note') return 1;
-	return 0;
-}
-
-function labelScore(node: WorldNode, point: RadialPoint, graph: VisibleWorldGraph): number {
-	const degree = Math.max(0, (node.linkCount || 0) + (node.backlinkCount || 0));
-	let score = Math.max(0, point.nodeRadius || 0) * 2.8 + Math.log1p(degree) * 13 + Math.sqrt(degree) * 1.4 - Math.min(34, (node.depth || 0) * 3.2);
-	if (node.id === graph.rootId) score += 10000;
-	if (node.id === graph.focusId) score += 9000;
-	if (node.type === 'folder') {
-		score += 32 + Math.log1p(node.noteCount || node.descendantCount || 0) * 8;
-		if (node.representativeFile) score += 8;
-	} else if (node.type === 'note') {
-		score += 10;
-	} else if (node.type === 'external' || node.externalProxy) {
-		score -= 10;
-	} else if (node.type === 'unresolved') {
-		score -= 22;
-	}
-	return score;
-}
-
-function zoomLabelStrength(
-	node: WorldNode,
-	point: RadialPoint,
-	zoom: number,
-	rank: number,
-	denominator: number,
-	graph: VisibleWorldGraph,
-	width: number,
-	height: number,
-): number {
-	const clampedZoom = clampNumber(zoom, MIN_RADIAL_ZOOM, MAX_RADIAL_ZOOM);
-	const revealZoom = labelRevealZoom(clampedZoom);
-	const root = node.id === graph.rootId;
-	if (root) return 0.68 + smoothstep(0.04, 0.2, revealZoom) * 0.32;
-	const degree = Math.max(0, (node.linkCount || 0) + (node.backlinkCount || 0));
-	const folder = node.type === 'folder';
-	const external = node.type === 'external' || node.externalProxy;
-	const unresolved = node.type === 'unresolved';
-	const sizeSignal = clampNumber((point.nodeRadius - 4) / 42, 0, 1);
-	const degreeSignal = clampNumber(Math.log1p(degree) / Math.log1p(80), 0, 1);
-	const salienceSignal = clampNumber(1 - rank / Math.max(1, denominator), 0, 1);
-	const screenRadius = nodePointSize(point.nodeRadius, 0.24) * nodeScreenScale(clampedZoom);
-	const apparentSignal = clampNumber((screenRadius - 2.5) / 13, 0, 1);
-	const viewportSignal = clampNumber(Math.sqrt(Math.max(1, width * height)) / 1200, 0.55, 1.45);
-	const nodeCount = Math.max(1, graph.nodes.length || 1);
-	const leading = rank < Math.max(10, Math.min(58, Math.ceil(nodeCount * 0.05)));
-	const secondary = rank < Math.max(28, Math.min(170, Math.ceil(nodeCount * 0.18)));
-	const tertiary = rank < Math.max(80, Math.min(520, Math.ceil(nodeCount * 0.38)));
-	let threshold = 1.04 - apparentSignal * 0.5 - sizeSignal * 0.34 - degreeSignal * 0.2 - salienceSignal * 0.3 - (viewportSignal - 0.55) * 0.08;
-
-	if (leading) threshold -= 0.24;
-	else if (secondary) threshold -= 0.17;
-	else if (tertiary) threshold -= 0.08;
-	if (folder) threshold -= node.representativeFile ? 0.22 : 0.15;
-	else if (external) threshold -= 0.06;
-	if (unresolved) threshold += 0.18;
-
-	threshold = clampNumber(threshold, 0.08, 1.22);
-	const fade = smoothstep(threshold - 0.18, threshold + 0.1, revealZoom);
-	const leadingFade = leading
-		? smoothstep(0.07, 0.26, revealZoom)
-		: secondary
-			? smoothstep(0.14, 0.44, revealZoom) * 0.92
-			: tertiary
-				? smoothstep(0.28, 0.7, revealZoom) * 0.74
-				: 0;
-	const largeFade =
-		point.nodeRadius >= 24
-			? smoothstep(0.14, 0.42, revealZoom) * 0.98
-			: point.nodeRadius >= 15
-				? smoothstep(0.24, 0.64, revealZoom) * 0.82
-				: 0;
-	const apparentFade = !unresolved ? smoothstep(0.12, 0.82, revealZoom) * apparentSignal * 0.96 : 0;
-	const smallFade = !unresolved ? smoothstep(0.48, 0.98, revealZoom) * 0.9 : 0;
-	const closeFade = !unresolved ? smoothstep(0.82, 1.18, revealZoom) * 0.98 : 0;
-	return clampNumber(Math.max(fade, leadingFade, largeFade, apparentFade, smallFade, closeFade), 0, 1);
-}
-
-function labelRevealZoom(zoom: number): number {
-	return clampNumber(zoom * LABEL_REVEAL_ACCELERATION, MIN_RADIAL_ZOOM, MAX_RADIAL_ZOOM);
-}
-
-function labelScreenScale(zoom: number): number {
-	const clampedZoom = clampNumber(zoom, MIN_RADIAL_ZOOM, MAX_RADIAL_ZOOM);
-	return 0.62 + smoothstep(0.06, 1.48, clampedZoom) * 0.88;
-}
-
-function nodePointSize(nodeRadius: number, paletteScale: number): number {
-	const radius = Math.max(0, Number.isFinite(nodeRadius) ? nodeRadius : 8);
-	const gentleBase = 3.9 + radius * paletteScale * 0.86 + Math.sqrt(radius) * 0.48;
-	const hubLift = smoothstep(14, 64, radius) * radius * paletteScale * 0.42;
-	return clampNumber(gentleBase + hubLift, NODE_BASE_POINT, 42);
-}
-
-function nodeVisualPointSize(nodeRadius: number, paletteScale: number, zoom: number): number {
-	const base = nodePointSize(nodeRadius, paletteScale);
-	const contrasted = NODE_BASE_POINT + Math.max(0, base - NODE_BASE_POINT) * nodeSizeContrast(zoom);
-	return clampNumber(contrasted * nodeScreenScale(zoom), nodeMinPoint(zoom), nodeMaxPoint(zoom));
-}
-
-function nodeScreenScale(zoom: number): number {
-	const clampedZoom = clampNumber(zoom, MIN_RADIAL_ZOOM, MAX_RADIAL_ZOOM);
-	return (
-		0.86 +
-		smoothstep(0.025, 0.28, clampedZoom) * 0.13 +
-		smoothstep(0.28, 1.3, clampedZoom) * 0.15 +
-		smoothstep(1.3, MAX_RADIAL_ZOOM, clampedZoom) * 0.08
-	);
-}
-
-function nodeSizeContrast(zoom: number): number {
-	const clampedZoom = clampNumber(zoom, MIN_RADIAL_ZOOM, MAX_RADIAL_ZOOM);
-	return (
-		0.4 +
-		smoothstep(0.025, 0.28, clampedZoom) * 0.28 +
-		smoothstep(0.28, 1.25, clampedZoom) * 0.44 +
-		smoothstep(1.25, MAX_RADIAL_ZOOM, clampedZoom) * 0.58
-	);
-}
-
-function nodeMinPoint(zoom: number): number {
-	const clampedZoom = clampNumber(zoom, MIN_RADIAL_ZOOM, MAX_RADIAL_ZOOM);
-	return 4.6 + smoothstep(0.02, 0.22, clampedZoom) * 0.2;
-}
-
-function nodeMaxPoint(zoom: number): number {
-	const clampedZoom = clampNumber(zoom, MIN_RADIAL_ZOOM, MAX_RADIAL_ZOOM);
-	return (
-		30 +
-		smoothstep(0.025, 0.42, clampedZoom) * 24 +
-		smoothstep(0.42, 1.6, clampedZoom) * 30 +
-		smoothstep(1.6, MAX_RADIAL_ZOOM, clampedZoom) * 28
-	);
-}
-
-function smoothstep(edge0: number, edge1: number, value: number): number {
-	if (edge0 === edge1) return value >= edge1 ? 1 : 0;
-	const t = clampNumber((value - edge0) / (edge1 - edge0), 0, 1);
-	return t * t * (3 - 2 * t);
-}
-
-function clampNumber(value: number, min: number, max: number): number {
-	if (!Number.isFinite(value)) return min;
-	return Math.min(max, Math.max(min, value));
 }

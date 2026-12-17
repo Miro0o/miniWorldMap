@@ -212,6 +212,26 @@ describe('2D history integration', () => {
 		expect(internals.graph.rootId).toBe('');
 	});
 
+	it('restores the previous scene and clears the loading mask if Full Map fails during upload', async () => {
+		const { internals, renderer, view, settle } = await fixture();
+		const graph = internals.graph, layout = internals.layout;
+		const camera = { ...view };
+		const clear = vi.spyOn(renderer, 'clearLoadingMask');
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		renderer.setData.mockImplementationOnce(() => { throw new Error('upload failed'); });
+		internals.showCompleteMap();
+		await settle();
+		expect(clear).toHaveBeenCalled();
+		expect(internals.graph).toBe(graph);
+		expect(internals.layout).toBe(layout);
+		expect(view).toEqual(camera);
+		expect(internals.state.showCompleteRoot).toBe(false);
+		expect(renderer.setData.mock.calls.at(-1)?.[0]).toBe(graph);
+		internals.showCompleteMap();
+		await settle();
+		expect(internals.history.current?.state.showCompleteRoot).toBe(true);
+	});
+
 	it('preserves a pending history camera when a metadata rebuild supersedes its layout', async () => {
 		const { internals, view, navigate, settle } = await fixture();
 		const saved = { centerX: 10, centerY: -90, zoom: 0.04 };

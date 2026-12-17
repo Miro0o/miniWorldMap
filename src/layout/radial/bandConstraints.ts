@@ -10,6 +10,8 @@ export interface BandConstraint {
 }
 
 interface Arc extends BandConstraint { weight: number }
+type Adjacency = { to: number; index: number }[][];
+interface ConstraintGraph { arcs: Arc[]; forward: Adjacency; backward: Adjacency }
 interface Obstruction { blocking: number[]; overflow: number }
 type Solution = { distance: Float64Array } | Obstruction | null;
 export interface BandCentering { parent: number; first: number; last: number }
@@ -18,18 +20,33 @@ export interface BandCentering { parent: number; first: number; last: number }
  * accommodate every requested fork, reduce only the extra gaps on that cycle.
  * Physical clearance and the order constraints never become negotiable.
  */
-export function solveBandConstraints(count: number, constraints: BandConstraint[], span: number, families: BandCentering[] = []): number[] | null {
+export function solveBandConstraints(count: number, constraints: BandConstraint[], span: number, families: BandCentering[] = [], preferred?: Float64Array): number[] | null {
 	const arcs: Arc[] = constraints.map((constraint) => ({ ...constraint, weight: constraint.base + constraint.extra }));
+	// Topology is the same during relaxation, projection and centering.
+	const forward: Adjacency = Array.from({ length: count }, () => []);
+	const backward: Adjacency = Array.from({ length: count }, () => []);
+	arcs.forEach(({ a, b }, index) => {
+		forward[a]!.push({ to: b, index });
+		backward[b]!.push({ to: a, index });
+	});
+	const graph = { arcs, forward, backward };
 	for (let iteration = 0; iteration < 128; iteration++) {
-		const earliest = solveDifferences(count, arcs, span, false);
+		const earliest = solveDifferences(graph, span, false);
 		if (!earliest) return null;
 		if ('distance' in earliest) {
-			const latest = solveDifferences(count, arcs, span, true);
+			const latest = solveDifferences(graph, span, true);
 			if (!latest || !('distance' in latest)) return null;
 			// The mean of two feasible solutions remains feasible and avoids
 			// parking every family against the same side of its available space.
-			const angles = [...earliest.distance].map((angle, i) => (angle + span - latest.distance[i]!) / 2);
-			return centerBands(angles, arcs, span, families);
+			let angles = [...earliest.distance].map((angle, i) => (angle + span - latest.distance[i]!) / 2);
+			// A midpoint alone stacks loose rows near the same angle. Project
+			// per-row targets into the feasible interval, then propagate both
+			// directions so a family can borrow unused arc from its neighbors.
+			if (preferred) {
+				const seed = angles.map((_, i) => Math.min(span - latest.distance[i]!, Math.max(earliest.distance[i]!, preferred[i]!)));
+				angles = projectAngles(graph, seed) ?? angles;
+			}
+			return centerBands(angles, graph, span, families);
 		}
 		const extra = earliest.blocking.reduce((sum, index) => sum + arcs[index]!.extra, 0);
 		if (extra < earliest.overflow - 1e-8) return null;
@@ -51,11 +68,20 @@ export function solveBandConstraints(count: number, constraints: BandConstraint[
 	return null;
 }
 
+/** Both closures propagate moves to all affected neighbors and satisfy
+ * the same spacing bounds, so their mean does too. */
+function projectAngles(graph: ConstraintGraph, desired: number[]): number[] | null {
+	const low = solveDifferences(graph, Infinity, false, desired);
+	const high = solveDifferences(graph, Infinity, true, desired.map((angle) => -angle));
+	if (!low || !high || !('distance' in low) || !('distance' in high)) return null;
+	return Array.from(low.distance, (angle, i) => (angle - high.distance[i]!) / 2);
+}
+
 /** Project parent/fan centering onto the same feasible angular corridors.
  * Neighboring families can yield together before their radial lanes are chosen.
  * Keep the original solution if the bounded relaxation cannot settle safely.
  */
-function centerBands(original: number[], arcs: Arc[], span: number, families: BandCentering[]): number[] {
+function centerBands(original: number[], graph: ConstraintGraph, span: number, families: BandCentering[]): number[] {
 	if (!families.length) return original;
 	const error = (values: number[]) => families.reduce((sum, family) => sum + (values[family.parent]! - (values[family.first]! + values[family.last]!) / 2) ** 2, 0);
 	let best = original, bestError = error(original);
@@ -64,12 +90,8 @@ function centerBands(original: number[], arcs: Arc[], span: number, families: Ba
 		for (const { parent, first, last } of families) {
 			desired[parent] = (desired[first]! + desired[last]!) / 2;
 		}
-		// Forward and reverse closures propagate each move through all affected
-		// neighbors. Both satisfy every spacing bound; so does their mean.
-		const low = solveDifferences(original.length, arcs, Infinity, false, desired);
-		const high = solveDifferences(original.length, arcs, Infinity, true, desired.map((angle) => -angle));
-		if (!low || !high || !('distance' in low) || !('distance' in high)) break;
-		const angles = [...low.distance].map((angle, i) => (angle - high.distance[i]!) / 2);
+		const angles = projectAngles(graph, desired);
+		if (!angles) break;
 		const minimum = Math.min(...angles), maximum = Math.max(...angles);
 		if (maximum - minimum > span + 1e-8) break;
 		const shift = (span - maximum - minimum) / 2;
@@ -81,46 +103,46 @@ function centerBands(original: number[], arcs: Arc[], span: number, families: Ba
 	return best;
 }
 
-function solveDifferences(count: number, arcs: Arc[], span: number, reverse: boolean, seed?: number[]): Solution {
-	const adjacent: { to: number; index: number }[][] = Array.from({ length: count }, () => []);
-	for (let index = 0; index < arcs.length; index++) {
-		const arc = arcs[index]!;
-		adjacent[reverse ? arc.b : arc.a]!.push({ to: reverse ? arc.a : arc.b, index });
-	}
+function solveDifferences(graph: ConstraintGraph, span: number, reverse: boolean, seed?: number[]): Solution {
+	const { arcs } = graph;
+	const adjacent = reverse ? graph.backward : graph.forward;
+	const count = adjacent.length;
 	const distance = seed ? Float64Array.from(seed) : new Float64Array(count);
 	const predecessor = new Int32Array(count).fill(-1);
 	const previous = new Int32Array(count).fill(-1);
-	const queued = new Uint8Array(count).fill(1);
-	const queue = Int32Array.from({ length: count }, (_, i) => reverse ? count - i - 1 : i);
-	let head = 0, tail = 0, pending = count, changes = 0, work = 0;
-	while (pending > 0) {
-		// Bound pathological input without returning partially valid angles.
-		if (++work > count * 4096) return null;
-		const a = queue[head]!;
-		head = (head + 1) % count;
-		pending--;
-		queued[a] = 0;
-		for (const edge of adjacent[a]!) {
-			const next = distance[a]! + arcs[edge.index]!.weight;
-			if (next <= distance[edge.to]! + 1e-10) continue;
-			distance[edge.to] = next;
-			previous[edge.to] = a;
-			predecessor[edge.to] = edge.index;
-			if (next > span + 1e-8) {
-				const obstruction = traceObstruction(edge.to, predecessor, previous, arcs, next - span);
-				if (obstruction) return obstruction;
-			}
-			// Inspect the predecessor graph in linear time. Checking every
-			// individual path on every relaxation is quadratic on deep trees.
-			if (++changes % (count * 2) === 0) {
-				const obstruction = findPositiveCycle(predecessor, previous, arcs);
-				if (obstruction) return obstruction;
-			}
-			if (!queued[edge.to]) {
-				queue[tail] = edge.to;
-				tail = (tail + 1) % count;
-				pending++;
-				queued[edge.to] = 1;
+	// Indices follow the depth-first hierarchy order, so each ordered row is
+	// a subsequence. Alternating sweeps propagate a change along the whole
+	// row in one pass, even when an arc leads back to an earlier sibling.
+	const dirty = new Uint8Array(count).fill(1);
+	let pending = count, changes = 0;
+	for (let pass = 0; pending > 0; pass++) {
+		if (pass >= 4096) return null;
+		const descending = (pass % 2 === 0) === reverse;
+		for (let i = 0; i < count; i++) {
+			const a = descending ? count - i - 1 : i;
+			if (!dirty[a]) continue;
+			dirty[a] = 0;
+			pending--;
+			for (const edge of adjacent[a]!) {
+				const next = distance[a]! + arcs[edge.index]!.weight;
+				if (next <= distance[edge.to]! + 1e-10) continue;
+				distance[edge.to] = next;
+				previous[edge.to] = a;
+				predecessor[edge.to] = edge.index;
+				if (next > span + 1e-8) {
+					const obstruction = traceObstruction(edge.to, predecessor, previous, arcs, next - span);
+					if (obstruction) return obstruction;
+				}
+				// Inspect the predecessor graph in linear time. Checking every
+				// individual path on every relaxation is quadratic on deep trees.
+				if (++changes % (count * 2) === 0) {
+					const obstruction = findPositiveCycle(predecessor, previous, arcs);
+					if (obstruction) return obstruction;
+				}
+				if (!dirty[edge.to]) {
+					dirty[edge.to] = 1;
+					pending++;
+				}
 			}
 		}
 	}

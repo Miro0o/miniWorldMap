@@ -18,6 +18,8 @@ export class HierarchyClearance {
 	private edgeIndex: SpatialIndex<Segment>;
 	private changedNodes = new Set<string>();
 	private changedEdges = new Set<string>();
+	private pendingNodes: SpatialIndex<NodeItem> | null = null;
+	private pendingEdges: SpatialIndex<Segment> | null = null;
 	private collisions: Collision[] = [];
 
 	private clearanceRadius = (point: RadialPoint) => Math.max(point.nodeRadius * this.nodeRadiusScale, this.spacingRadius?.(point) ?? 0);
@@ -54,14 +56,16 @@ export class HierarchyClearance {
 		});
 		const localNodes = new SpatialIndex(nodes, this.nodeBounds);
 		const localEdges = new SpatialIndex(edges, edgeBounds);
-		const pendingNodes = new SpatialIndex([...this.changedNodes].filter((id) => !proposed.has(id)).map((id) => this.nodes.get(id)!), this.nodeBounds);
-		const pendingEdges = new SpatialIndex([...this.changedEdges].filter((id) => !touchedEdges.has(id)).map((id) => this.edges.get(id)!), edgeBounds);
+		// Only an accepted proposal changes these indexes. Filter the current
+		// proposal at query time so rejected moves can share both trees.
+		const pendingNodes = this.pendingNodes ??= new SpatialIndex([...this.changedNodes].map((id) => this.nodes.get(id)!), this.nodeBounds);
+		const pendingEdges = this.pendingEdges ??= new SpatialIndex([...this.changedEdges].map((id) => this.edges.get(id)!), edgeBounds);
 		const blockedByNode = (bounds: SpatialBounds, test: (node: NodeItem) => boolean, segment?: Segment, padding = 0) =>
 			(proposed.size !== this.nodes.size && some(this.nodeIndex, bounds, (n) => !proposed.has(n.id) && !this.changedNodes.has(n.id) && test(n), segment, padding))
-			|| some(pendingNodes, bounds, test, segment, padding) || some(localNodes, bounds, test, segment, padding);
+			|| some(pendingNodes, bounds, (n) => !proposed.has(n.id) && test(n), segment, padding) || some(localNodes, bounds, test, segment, padding);
 		const blockedByEdge = (bounds: SpatialBounds, test: (edge: Segment) => boolean, segment?: Segment, padding = 0) =>
 			(touchedEdges.size !== this.edges.size && some(this.edgeIndex, bounds, (e) => !touchedEdges.has(e.id) && !this.changedEdges.has(e.id) && test(e), segment, padding))
-			|| some(pendingEdges, bounds, test, segment, padding) || some(localEdges, bounds, test, segment, padding);
+			|| some(pendingEdges, bounds, (e) => !touchedEdges.has(e.id) && test(e), segment, padding) || some(localEdges, bounds, test, segment, padding);
 		for (const node of nodes) {
 			const p = node.point;
 			// Whole-family lane moves only protect physical clearance. Match the
@@ -95,6 +99,7 @@ export class HierarchyClearance {
 				return true;
 			}, edge, padding)) return false;
 		}
+		this.pendingNodes = this.pendingEdges = null;
 		for (const [id, point] of proposed) {
 			Object.assign(this.positions.get(id)!, point);
 			this.changedNodes.add(id);

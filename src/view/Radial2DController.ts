@@ -15,7 +15,6 @@ import {
 	hoverHierarchyMode,
 	normalizeColorScheme,
 	normalizeExternalDetailMode,
-	normalizeHoverHighlightMode,
 	normalizeHoverTargetMode,
 	normalizeLabelVisibility,
 	normalizeLanguage,
@@ -37,18 +36,21 @@ import {
 	DEFAULT_RING_SPACING,
 	type RadialLayout,
 } from '../layout/radial/layoutRadial';
-import { RadialRenderer, emptyActiveState, radialFallbackBackground, radialNodeColorKind, type RadialActiveState, type RadialResolvedScheme } from '../render/RadialRenderer';
+import { RadialRenderer } from '../render/RadialRenderer';
+import { radialFallbackBackground, radialNodeColorKind, type RadialResolvedScheme } from '../render/radialAppearance';
+import { emptyActiveState, type RadialActiveState } from '../world/radialActiveState';
 import { resolveObsidianBackground } from '../render/obsidianTheme';
 import { ROOT_ID, type VisibleGraphState, type VisibleWorldGraph, type WorldEdge, type WorldNode } from '../world/types';
 import { WorldMapIndex } from '../world/WorldMapIndex';
 import { renderedNodeCounts } from '../world/worldMapStats';
 import { WorldMapComputation } from '../world/WorldMapComputation';
 import type { RadialLayoutCache } from '../world/RadialLayoutCache';
-import { defaultVisibleGraphState } from '../world/visibleGraph';
+import { defaultVisibleGraphState, needsHoverLinks } from '../world/visibleGraph';
 import { NodeSearchModal } from './SearchModal';
 import { radialNodeLegendLabelKey } from './radialNodeLegend';
 import { RadialViewHistory, type RadialViewEntry } from './RadialViewHistory';
-import { addHierarchyHighlights, createHighlightIndex, type HighlightIndex } from './radialHighlights';
+import { bindRadialInput } from '../interactions/radialInput';
+import { createHighlightIndex, type HighlightIndex } from './radialHighlights';
 import { waitForMetadata } from '../data/waitForMetadata';
 import { animationFrames, filterLegendGraph } from './radialViewHelpers';
 import {
@@ -118,9 +120,6 @@ export class Radial2DController extends Component {
 	private startupSettled = false;
 	private rebuildToken = 0;
 	private revealPending = false;
-	private drag:
-		| { pointerId: number; startX: number; startY: number; centerX: number; centerY: number; moved: boolean }
-		| null = null;
 	private needsFit = true;
 	private saveSoon: Debouncer<[], void>;
 	private redrawSoon: Debouncer<[], void>;
@@ -159,7 +158,7 @@ export class Radial2DController extends Component {
 	async start(): Promise<void> {
 		this.contentEl.addClass('mwm-radial-mode');
 		this.canvasHost = this.contentEl.createDiv({ cls: 'mwm-radial-host' });
-		this.renderer = new RadialRenderer(this.canvasHost);
+		this.renderer = new RadialRenderer(this.canvasHost, () => this.t('loading.radialContext'));
 		this.renderer.setLinkPickingEnabled(this.hoverTargets().links);
 		this.buildPanel();
 		this.buildFloatingControls();
@@ -199,7 +198,7 @@ export class Radial2DController extends Component {
 	}
 
 	onCssChange(): void {
-		this.syncThemeClass();
+		this.syncThemeClass(true);
 	}
 
 	rebuild(reason: string): void {
@@ -211,18 +210,33 @@ export class Radial2DController extends Component {
 
 	private async queueRebuild(reason: string): Promise<void> {
 		const token = ++this.rebuildToken;
+		const previousScene = {
+			graph: this.graph, layout: this.layout, layoutGraph: this.layoutGraph,
+			layoutSwirlStrength: this.layoutSwirlStrength, highlightIndex: this.highlightIndex,
+		};
 		try {
 			await this.rebuildNow(reason, token);
 		} catch (error) {
 			if (this.disposed || token !== this.rebuildToken) return;
-			this.renderer?.clearLoadingMask(true);
-			if (this.pendingNavigation) {
-				const previous = this.history.current;
-				if (previous) this.restoreHistoryState(previous);
-				this.pendingNavigation = null;
-				this.needsFit = false;
-				this.revealPending = false;
-				this.updateHistoryControls();
+			this.revealPending = false;
+			new Notice(this.t('loading.radialFailed'));
+			try {
+				if (this.pendingNavigation) {
+					const previous = this.history.current;
+					const sceneChanged = this.graph !== previousScene.graph || this.layout !== previousScene.layout;
+					Object.assign(this, previousScene);
+					if (previous) this.restoreHistoryState(previous);
+					this.pendingNavigation = null;
+					this.needsFit = false;
+					this.updateHistoryControls();
+					if (sceneChanged && this.graph && this.layout && this.renderer) {
+						this.renderer.setData(this.graph, this.layout, this.radial().labelVisibility, this.radial().showRingGuides);
+						if (previous) this.renderer.setView(previous.view.centerX, previous.view.centerY, previous.view.zoom);
+					}
+					this.applyActiveState();
+				}
+			} finally {
+				this.renderer?.clearLoadingMask(true);
 			}
 			throw error;
 		}
@@ -234,6 +248,7 @@ export class Radial2DController extends Component {
 		const shouldReveal = ['start', 'manual', 'root', 'focus', 'atlas', 'complete', 'history'].includes(reason);
 		const loadingText = this.t('loading.radial');
 		if (shouldReveal) {
+			this.index.computation.cancelLayout();
 			this.revealPending = true;
 			this.renderer?.showLoadingMask(loadingText);
 			await animationFrames(2);
@@ -243,7 +258,7 @@ export class Radial2DController extends Component {
 		if (reason === 'manual') this.index.invalidate();
 		if (!await this.index.ensureReady(indexSettings)) return;
 		if (this.disposed || token !== this.rebuildToken) return;
-		this.state.hoverHighlightMode = radial.hoverHighlightMode;
+		this.state.hoverHighlightMode = this.radial().hoverHighlightMode;
 		this.state.labelVisibility = radial.labelVisibility;
 		if (this.state.showCompleteRoot) this.applyCompleteMapState();
 		else {
@@ -254,27 +269,36 @@ export class Radial2DController extends Component {
 		this.state.selectedNodeId = this.selectedNodeId;
 		this.state.selectedLink = this.selectedLink;
 		const renderGraph = this.index.buildVisibleGraph({ ...this.state });
-		const layoutGraph = this.index.buildVisibleGraph(this.legendNeutralLayoutState());
+		// Full current root already has all legend categories and links enabled.
+		const layoutGraph = this.state.showCompleteRoot ? renderGraph : this.index.buildVisibleGraph(this.legendNeutralLayoutState());
 		const renderHidden = new Set(this.state.hiddenLegendItems);
 		if (!this.state.showLinkOverlay) renderHidden.add('link');
 		const graph = filterLegendGraph(renderGraph, renderHidden);
 		let layout = this.layout;
 		if (!this.layout || this.layoutGraph !== layoutGraph || this.layoutSwirlStrength !== radial.swirlStrength) {
+			const report = (key: string) => {
+				if (this.disposed || token !== this.rebuildToken || !this.revealPending || !this.state.showCompleteRoot) return;
+				this.renderer?.showLoadingMask(this.t(key, { nodes: graph.nodes.length, links: graph.linkEdges.length }));
+			};
+			report('loading.radialLayout');
 			layout = await this.index.computation.layout(layoutGraph, {
 				ringSpacing: DEFAULT_RING_SPACING,
 				nodeSpacing: DEFAULT_NODE_SPACING,
 				swirlStrength: radial.swirlStrength,
-			});
+			}, (stage) => report(stage === 'spacing' ? 'loading.radialSpacing' : 'loading.radialRouting'));
 		}
-		if (!layout || this.disposed || token !== this.rebuildToken) return;
+		if (this.disposed || token !== this.rebuildToken) return;
+		if (!layout || !Number.isFinite(layout.width) || !Number.isFinite(layout.height) || !layout.positions.size) {
+			throw new Error('The radial layout has no drawable bounds');
+		}
 		// Capture the current camera after computation so panning during a rebuild survives.
 		// A metadata refresh can finish an in-flight navigation or first load.
 		// Only an already displayed map without pending navigation owns this camera.
 		const preserveView = this.graph && !this.pendingNavigation && this.shouldPreserveView(reason) ? this.renderer?.getView() : null;
 		const preserveAnchorId = preserveView ? (this.graph?.rootId ?? this.state.rootPath ?? ROOT_ID) : null;
 		const preserveAnchorPoint = preserveAnchorId !== null ? (this.layout?.positions.get(preserveAnchorId) ?? this.layout?.positions.get(ROOT_ID) ?? null) : null;
+		if (this.graph !== graph) this.highlightIndex = createHighlightIndex(graph);
 		this.graph = graph;
-		this.highlightIndex = createHighlightIndex(graph);
 		this.layout = layout;
 		this.layoutGraph = layoutGraph;
 		this.layoutSwirlStrength = radial.swirlStrength;
@@ -311,13 +335,13 @@ export class Radial2DController extends Component {
 		} finally {
 			renderer?.endRenderBatch();
 		}
-		if (navigation?.type === 'restore') this.history.go(navigation.direction);
-		this.pendingNavigation = null;
-		this.recordHistory(navigation?.type === 'push');
 		if (reveal && !this.disposed && token === this.rebuildToken) {
 			if (revealRootId !== null) renderer?.playRevealFromRoot(revealRootId, loadingText);
 			else renderer?.clearLoadingMask(true);
 		}
+		if (navigation?.type === 'restore') this.history.go(navigation.direction);
+		this.pendingNavigation = null;
+		this.recordHistory(navigation?.type === 'push');
 		this.renderPanel();
 	}
 
@@ -424,140 +448,53 @@ export class Radial2DController extends Component {
 	}
 
 	private bindRendererEvents(): void {
-		const canvas = this.renderer?.domElement;
-		if (!canvas) return;
-		let dragFrame = 0;
-		let pendingDragView: { centerX: number; centerY: number; zoom: number } | null = null;
-		const flushDragView = () => {
-			dragFrame = 0;
-			const next = pendingDragView;
-			pendingDragView = null;
-			if (next) this.renderer?.setView(next.centerX, next.centerY, next.zoom);
+		const renderer = this.renderer;
+		if (!renderer) return;
+		const nodeAt = (x: number, y: number) => {
+			const id = renderer.hitTest(x, y, false, this.hoverTargets().nodes).nodeId;
+			return id === null ? undefined : this.graph?.nodesById.get(id);
 		};
-		const scheduleDragView = (centerX: number, centerY: number, zoom: number) => {
-			pendingDragView = { centerX, centerY, zoom };
-			if (dragFrame === 0) dragFrame = window.requestAnimationFrame(flushDragView);
-		};
-		const onWheel = (event: WheelEvent) => {
-			event.preventDefault();
-			const renderer = this.renderer;
-			if (!renderer) return;
-			const rect = canvas.getBoundingClientRect();
-			const before = renderer.screenToWorld(event.clientX - rect.left, event.clientY - rect.top);
-			const view = renderer.getView();
-			const factor = Math.pow(1.45, -event.deltaY / 120);
-			const zoom = renderer.clampZoom(view.zoom * factor);
-			const afterCenterX = before.x - (event.clientX - rect.left - rect.width / 2) / zoom;
-			const afterCenterY = before.y + (event.clientY - rect.top - rect.height / 2) / zoom;
-			renderer.setView(afterCenterX, afterCenterY, zoom);
-		};
-		const onPointerDown = (event: PointerEvent) => {
-			if (event.button !== 0 || this.drag) return;
-			canvas.focus();
-			const view = this.renderer?.getView();
-			if (!view) return;
-			this.drag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, centerX: view.centerX, centerY: view.centerY, moved: false };
-			canvas.setPointerCapture?.(event.pointerId);
-		};
-		const onPointerMove = (event: PointerEvent) => {
-			const rect = canvas.getBoundingClientRect();
-			if (this.drag) {
-				if (event.pointerId !== this.drag.pointerId) return;
-				const renderer = this.renderer;
-				if (!renderer) return;
-				const dx = event.clientX - this.drag.startX;
-				const dy = event.clientY - this.drag.startY;
-				this.drag.moved = this.drag.moved || Math.hypot(dx, dy) > 3;
-				const view = renderer.getView();
-				scheduleDragView(this.drag.centerX - dx / view.zoom, this.drag.centerY + dy / view.zoom, view.zoom);
-				return;
-			}
-			this.updateHover(event.clientX - rect.left, event.clientY - rect.top);
-		};
-		const onPointerUp = (event: PointerEvent) => {
-			if (!this.drag || event.pointerId !== this.drag.pointerId) return;
-			const wasDrag = this.drag.moved;
-			if (dragFrame !== 0) window.cancelAnimationFrame(dragFrame);
-			flushDragView();
-			this.drag = null;
-			canvas.releasePointerCapture?.(event.pointerId);
-			if (wasDrag) return;
-			const rect = canvas.getBoundingClientRect();
-			this.activateAt(event.clientX - rect.left, event.clientY - rect.top, event);
-		};
-		const onPointerCancel = (event: PointerEvent) => {
-			if (!this.drag || event.pointerId !== this.drag.pointerId) return;
-			if (dragFrame !== 0) window.cancelAnimationFrame(dragFrame);
-			dragFrame = 0;
-			pendingDragView = null;
-			this.drag = null;
-		};
-		const onLeave = () => {
-			if (this.drag) return;
-			this.hoverNodeId = null;
-			this.hoverLink = null;
-			this.applyActiveState();
-		};
-		const onDblClick = (event: MouseEvent) => {
-			const rect = canvas.getBoundingClientRect();
-			const hit = this.renderer?.hitTest(event.clientX - rect.left, event.clientY - rect.top, false, this.hoverTargets().nodes);
-			if (!hit?.nodeId || !this.graph) return;
-			const node = this.graph.nodesById.get(hit.nodeId);
-			if (!node) return;
-			event.preventDefault();
-			if (node.type === 'note') void this.openNode(node.id, event);
-			else if (node.type === 'folder') this.useAsRoot(node.id);
-		};
-		const onContextMenu = (event: MouseEvent) => {
-			const rect = canvas.getBoundingClientRect();
-			const hit = this.renderer?.hitTest(event.clientX - rect.left, event.clientY - rect.top, false, this.hoverTargets().nodes);
-			if (!hit?.nodeId || !this.graph) return;
-			const node = this.graph.nodesById.get(hit.nodeId);
-			if (!node) return;
-			event.preventDefault();
-			this.showNodeMenu(event, node);
-		};
-		canvas.addEventListener('wheel', onWheel, { passive: false });
-		canvas.addEventListener('pointerdown', onPointerDown);
-		canvas.addEventListener('pointermove', onPointerMove);
-		canvas.addEventListener('pointerup', onPointerUp);
-		canvas.addEventListener('pointercancel', onPointerCancel);
-		canvas.addEventListener('lostpointercapture', onPointerCancel);
-		canvas.addEventListener('pointerleave', onLeave);
-		canvas.addEventListener('dblclick', onDblClick);
-		canvas.addEventListener('contextmenu', onContextMenu);
-		this.register(() => {
-			if (dragFrame !== 0) window.cancelAnimationFrame(dragFrame);
-			pendingDragView = null;
-			this.drag = null;
-			canvas.removeEventListener('wheel', onWheel);
-			canvas.removeEventListener('pointerdown', onPointerDown);
-			canvas.removeEventListener('pointermove', onPointerMove);
-			canvas.removeEventListener('pointerup', onPointerUp);
-			canvas.removeEventListener('pointercancel', onPointerCancel);
-			canvas.removeEventListener('lostpointercapture', onPointerCancel);
-			canvas.removeEventListener('pointerleave', onLeave);
-			canvas.removeEventListener('dblclick', onDblClick);
-			canvas.removeEventListener('contextmenu', onContextMenu);
-		});
+		this.register(bindRadialInput(renderer, {
+			hover: (x, y) => this.updateHover(x, y),
+			leave: () => {
+				this.setHover(null, null);
+			},
+			click: (x, y, event) => this.activateAt(x, y, event),
+			doubleClick: (x, y, event) => {
+				const node = nodeAt(x, y);
+				if (!node) return;
+				event.preventDefault();
+				if (node.type === 'note') void this.openNode(node.id, event);
+				else if (node.type === 'folder') this.useAsRoot(node.id);
+			},
+			menu: (x, y, event) => {
+				const node = nodeAt(x, y);
+				if (!node) return;
+				event.preventDefault();
+				this.showNodeMenu(event, node);
+			},
+		}));
 	}
 
 	private updateHover(x: number, y: number): void {
 		const targets = this.hoverTargets();
 		const hit = this.renderer?.hitTest(x, y, targets.links, targets.nodes);
 		const nextNode = hit?.nodeId ?? null;
-		const nextLink = nextNode ? null : (hit?.edge ?? null);
+		this.setHover(nextNode, nextNode !== null ? null : (hit?.edge ?? null));
+	}
+
+	private setHover(nextNode: string | null, nextLink: WorldEdge | null): void {
 		if (nextNode === this.hoverNodeId && (nextLink?.id ?? null) === (this.hoverLink?.id ?? null)) return;
 		this.hoverNodeId = nextNode;
 		this.hoverLink = nextLink;
-		this.canvasHost?.toggleClass('is-pointing', Boolean(nextNode || nextLink));
+		this.canvasHost?.toggleClass('is-pointing', nextNode !== null || Boolean(nextLink));
 		this.applyActiveState();
 	}
 
 	private activateAt(x: number, y: number, event: MouseEvent): void {
 		const targets = this.hoverTargets();
 		const hit = this.renderer?.hitTest(x, y, targets.links, targets.nodes);
-		if (hit?.nodeId) {
+		if (hit?.nodeId != null) {
 			event.preventDefault();
 			this.selectedNodeId = hit.nodeId;
 			this.selectedLink = null;
@@ -584,51 +521,13 @@ export class Radial2DController extends Component {
 	}
 
 	private resolveActiveState(): RadialActiveState {
-		const index = this.highlightIndex;
-		if (!this.graph || !index) return emptyActiveState();
-		const activeNode = this.hoverNodeId ?? this.selectedNodeId;
-		const activeLink = this.hoverLink ?? this.selectedLink;
-		const state = emptyActiveState();
-		state.activeNodeId = activeNode;
-		state.activeLinkId = activeLink?.id ?? null;
-		const addNode = (nodeId: string | null | undefined, mode: string, pinned: boolean) => {
-			if (nodeId === null || nodeId === undefined || !this.graph?.nodesById.has(nodeId)) return;
-			state.relatedNodes.add(nodeId);
-			state.labelNodes.add(nodeId);
-			if (pinned) state.pinnedNodeIds.add(nodeId);
-			if (hoverHighlightsNoteLinks(mode)) {
-				for (const edge of index.incidentLinks.get(nodeId) ?? []) {
-					state.highlightedEdges.add(edge.id);
-					state.relatedNodes.add(edge.source);
-					state.relatedNodes.add(edge.target);
-					state.labelNodes.add(edge.source);
-					state.labelNodes.add(edge.target);
-				}
-			}
-			addHierarchyHighlights(index, nodeId, normalizeHoverHighlightMode(mode), state);
-		};
-		const addLink = (edge: WorldEdge | null | undefined, pinned: boolean) => {
-			if (!edge) return;
-			state.highlightedEdges.add(edge.id);
-			state.relatedNodes.add(edge.source);
-			state.relatedNodes.add(edge.target);
-			state.labelNodes.add(edge.source);
-			state.labelNodes.add(edge.target);
-			if (pinned) {
-				state.pinnedNodeIds.add(edge.source);
-				state.pinnedNodeIds.add(edge.target);
-			}
-		};
-		addNode(activeNode, this.state.hoverHighlightMode, false);
-		addLink(activeLink, false);
-		for (const pin of this.pinnedPaths) {
-			if (!isPinnedRouteVisible(pin, this.pinGroups)) continue;
-			if (pin.kind === 'node') addNode(pin.nodeId, pin.mode, true);
-			else addLink(this.findGraphEdgeForPin(pin), true);
-		}
-		state.hasActive = activeNode !== null || Boolean(activeLink) || this.pinnedPaths.some((pin) => isPinnedRouteVisible(pin, this.pinGroups));
-		state.dimOthers = activeNode !== null || Boolean(activeLink);
-		return state;
+		return this.highlightIndex?.resolve(
+			this.hoverNodeId ?? this.selectedNodeId,
+			this.hoverLink ?? this.selectedLink,
+			this.state.hoverHighlightMode,
+			this.pinnedPaths,
+			this.pinGroups,
+		) ?? emptyActiveState();
 	}
 
 	private hoverTargets(): { nodes: boolean; links: boolean } {
@@ -1073,11 +972,9 @@ export class Radial2DController extends Component {
 		const group = parent.createEl('fieldset', { cls: 'mwm-hover-highlights' });
 		group.createEl('legend', { text: this.t('control.hover'), attr: { title: this.t('settings.hoverDesc') } });
 		const update = (change: Parameters<typeof updateHoverHighlights>[1]) => {
-			this.state.hoverHighlightMode = updateHoverHighlights(radial, change);
-			this.state.pinNeedsHoverLinks = this.pinnedPathsNeedHoverLinks();
+			this.refreshHighlights(updateHoverHighlights(radial, change));
 			this.saveSoon();
 			this.renderPanel();
-			this.rebuild('hover');
 		};
 		this.toggle(group, this.t('hover.note-links'), hoverHighlightsNoteLinks(this.state.hoverHighlightMode),
 			(value) => update({ noteLinks: value }), this.t('settings.hoverNoteLinksDesc'));
@@ -1332,9 +1229,9 @@ export class Radial2DController extends Component {
 
 	private pinCurrent(): void {
 		if (this.selectedLink) this.pinLink(this.selectedLink);
-		else if (this.selectedNodeId && this.graph?.nodesById.has(this.selectedNodeId)) this.pinNode(this.graph.nodesById.get(this.selectedNodeId)!);
+		else if (this.selectedNodeId !== null && this.graph?.nodesById.has(this.selectedNodeId)) this.pinNode(this.graph.nodesById.get(this.selectedNodeId)!);
 		else if (this.hoverLink) this.pinLink(this.hoverLink);
-		else if (this.hoverNodeId && this.graph?.nodesById.has(this.hoverNodeId)) this.pinNode(this.graph.nodesById.get(this.hoverNodeId)!);
+		else if (this.hoverNodeId !== null && this.graph?.nodesById.has(this.hoverNodeId)) this.pinNode(this.graph.nodesById.get(this.hoverNodeId)!);
 		else new Notice(this.t('pins.selectBeforePin'));
 	}
 
@@ -1367,8 +1264,7 @@ export class Radial2DController extends Component {
 		const existing = findPinnedRoute(this.pinnedPaths, candidate);
 		if (existing) {
 			existing.active = true;
-			this.state.pinNeedsHoverLinks = this.pinnedPathsNeedHoverLinks();
-			this.applyActiveState();
+			this.refreshHighlights();
 			this.activePanelPage = 'pins';
 			this.renderPanel();
 			new Notice(this.t('pins.already'));
@@ -1376,8 +1272,7 @@ export class Radial2DController extends Component {
 		}
 		const pin: PinPath = { ...candidate, id: `pin-${this.nextPinId++}`, key, active: true, groupIds: [] };
 		this.pinnedPaths.push(pin);
-		this.state.pinNeedsHoverLinks = this.pinnedPathsNeedHoverLinks();
-		this.applyActiveState();
+		this.refreshHighlights();
 		this.activePanelPage = 'pins';
 		this.renderPanel();
 	}
@@ -1386,8 +1281,7 @@ export class Radial2DController extends Component {
 		this.pinnedPaths = this.pinnedPaths.filter((pin) => pin.id !== id);
 		this.selectedPinIds.delete(id);
 		this.dropEmptyPinGroups();
-		this.state.pinNeedsHoverLinks = this.pinnedPathsNeedHoverLinks();
-		this.applyActiveState();
+		this.refreshHighlights();
 		this.renderPanel();
 	}
 
@@ -1397,8 +1291,7 @@ export class Radial2DController extends Component {
 		this.selectedPinIds.clear();
 		this.pinGroupingMode = false;
 		this.pinGroupName = '';
-		this.state.pinNeedsHoverLinks = false;
-		this.applyActiveState();
+		this.refreshHighlights();
 		this.renderPanel();
 	}
 
@@ -1415,7 +1308,7 @@ export class Radial2DController extends Component {
 		this.pinGroupName = '';
 		this.selectedPinIds.clear();
 		this.pinGroupingMode = false;
-		this.refreshPinnedRouteVisibility();
+		this.refreshHighlights();
 		this.renderPanel();
 	}
 
@@ -1445,7 +1338,7 @@ export class Radial2DController extends Component {
 		for (const pin of this.pinnedPaths) {
 			pin.groupIds = removePinGroupMembership(pin.groupIds, groupId);
 		}
-		this.refreshPinnedRouteVisibility();
+		this.refreshHighlights();
 		this.renderPanel();
 	}
 
@@ -1454,7 +1347,7 @@ export class Radial2DController extends Component {
 		if (!pin) return;
 		pin.groupIds = removePinGroupMembership(pin.groupIds, groupId);
 		this.dropEmptyPinGroups();
-		this.refreshPinnedRouteVisibility();
+		this.refreshHighlights();
 		this.renderPanel();
 	}
 
@@ -1467,8 +1360,7 @@ export class Radial2DController extends Component {
 		const pin = this.pinnedPaths.find((item) => item.id === pinId);
 		if (!pin) return;
 		pin.active = !pin.active;
-		this.state.pinNeedsHoverLinks = this.pinnedPathsNeedHoverLinks();
-		this.applyActiveState();
+		this.refreshHighlights();
 		this.renderPanel();
 	}
 
@@ -1476,18 +1368,23 @@ export class Radial2DController extends Component {
 		const group = this.pinGroups.find((item) => item.id === groupId);
 		if (!group) return;
 		group.visible = !group.visible;
-		this.refreshPinnedRouteVisibility();
+		this.refreshHighlights();
 		this.renderPanel();
 	}
 
-	private refreshPinnedRouteVisibility(): void {
+	/** Changing a traversal or a pin can normally reuse the current scene.
+	 * Request graph data only when the set of required link types changes. */
+	private refreshHighlights(mode = this.state.hoverHighlightMode): void {
+		const previous = needsHoverLinks(this.state);
+		this.state.hoverHighlightMode = mode;
 		this.state.pinNeedsHoverLinks = this.pinnedPathsNeedHoverLinks();
 		this.applyActiveState();
+		if (previous !== needsHoverLinks(this.state)) this.rebuild('hover');
 	}
 
 	private locatePin(pin: PinPath): void {
 		const nodeId = pin.kind === 'node' ? pin.nodeId : pin.source;
-		if (!nodeId) return;
+		if (nodeId == null) return;
 		const point = this.renderer?.nodePoint(nodeId);
 		const view = this.renderer?.getView();
 		if (point && view) this.renderer?.setView(point.x, point.y, Math.max(view.zoom, 0.22));
@@ -1495,15 +1392,14 @@ export class Radial2DController extends Component {
 
 	private inspectPin(pin: PinPath): void {
 		this.activePanelPage = 'inspect';
-		if (pin.kind === 'node' && pin.nodeId) this.inspectNode(pin.nodeId);
-		else this.selectedLink = this.findGraphEdgeForPin(pin);
+		if (pin.kind === 'node' && pin.nodeId != null) return this.inspectNode(pin.nodeId);
+		this.selectedLink = this.findGraphEdgeForPin(pin);
 		this.applyActiveState();
 		this.renderPanel();
 	}
 
 	private findGraphEdgeForPin(pin: PinPath): WorldEdge | null {
-		if (pin.kind !== 'link' || !this.graph) return null;
-		return [...this.graph.linkEdges, ...this.graph.hoverLinkEdges].find((edge) => edge.id === pin.edgeId || (edge.source === pin.source && edge.target === pin.target)) ?? null;
+		return this.highlightIndex?.findLink(pin) ?? null;
 	}
 
 	private pinnedPathsNeedHoverLinks(): boolean {
@@ -1537,7 +1433,7 @@ export class Radial2DController extends Component {
 		const targets = this.hoverTargets();
 		if (!targets.nodes) this.hoverNodeId = null;
 		if (!targets.links) this.hoverLink = null;
-		this.canvasHost?.toggleClass('is-pointing', Boolean((targets.nodes && this.hoverNodeId) || (targets.links && this.hoverLink)));
+		this.canvasHost?.toggleClass('is-pointing', (targets.nodes && this.hoverNodeId !== null) || (targets.links && Boolean(this.hoverLink)));
 	}
 
 	private inspectNode(nodeId: string): void {
@@ -1639,7 +1535,7 @@ export class Radial2DController extends Component {
 		await this.app.workspace.openLinkText(file.path, '', target, { active: true });
 	}
 
-	private syncThemeClass(): void {
+	private syncThemeClass(refreshLabels = false): void {
 		const canvasScheme = this.resolvedCanvasScheme();
 		const canvasBackground = resolveObsidianBackground(canvasScheme, radialFallbackBackground(canvasScheme));
 		this.contentEl.style.setProperty('--mwm-radial-bg', canvasBackground);
@@ -1653,6 +1549,7 @@ export class Radial2DController extends Component {
 		try {
 			const changed = renderer?.setTheme(canvasScheme, canvasBackground) ?? false;
 			if (changed && this.graph && this.layout) renderer?.setData(this.graph, this.layout, this.radial().labelVisibility, this.radial().showRingGuides);
+			else if (refreshLabels) renderer?.refreshLabelStyle();
 		} finally {
 			renderer?.endRenderBatch();
 		}

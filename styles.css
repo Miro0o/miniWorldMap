@@ -1584,12 +1584,32 @@
 	top: 50%;
 	z-index: 11;
 	translate: -50% -50%;
+	padding: 8px 14px;
+	border-radius: 8px;
+	background: var(--mwm-radial-bg, var(--background-primary));
 	color: var(--mwm-radial-label, #aeb8d0);
 	text-shadow: 0 1px 6px var(--mwm-radial-label-shadow, rgba(0, 0, 0, 0.92));
 	transition: opacity 220ms ease;
 	pointer-events: none;
 }
 
+.mwm-radial-host:not(.is-radial-preparing) .mwm-radial-loading {
+	top: 12px;
+	translate: -50% 0;
+	border: 1px solid var(--background-modifier-border);
+}
+
 .mwm-radial-loading.is-fading {
 	opacity: 0;
+}
+
+/* Dense paths share one backing surface. The extra pixels are a pan margin. */
+.mwm-radial-text-canvas {
+	position: absolute;
+	transform-origin: 0 0;
+	pointer-events: none;
+}
+
+.mwm-radial-text-canvas[hidden] {
+	display: none;
 }

@@ -9,7 +9,7 @@ type EdgeRenderer = Pick<RadialRenderer, 'setView' | 'setActive'> & {
 	linkSegments: LineSegments<BufferGeometry, LineBasicMaterial>;
 	highlightSegments: Mesh<BufferGeometry, MeshBasicMaterial>;
 	nodePoints: Points<BufferGeometry, ShaderMaterial>;
-	buildEdges(edges: WorldEdge[], layout: RadialLayout, kind: 'hierarchy' | 'links'): void;
+	buildEdges(edges: WorldEdge[], kind: 'hierarchy' | 'links'): void;
 	buildNodes(graph: VisibleWorldGraph, layout: RadialLayout): void;
 };
 
@@ -30,7 +30,7 @@ function renderer(scheme: RadialResolvedScheme): EdgeRenderer {
 		{ id: 'missing', type: 'unresolved-link', source: '2', target: '0', weight: 1, unresolvedCount: 1 },
 	];
 	const allEdgeVisuals = new Map([hierarchy, ...links].map((edge) => [edge.id, {
-		key: edge.id, edge, points: [layout.positions.get(edge.source)!, layout.positions.get(edge.target)!],
+		key: edge.id, edge, depth: 2, points: [layout.positions.get(edge.source)!, layout.positions.get(edge.target)!],
 	}]));
 	const nodes: WorldNode[] = points.map((point, i) => ({
 		id: String(i), path: String(i), title: String(i), type: i === 1 ? 'folder' : 'note',
@@ -49,8 +49,8 @@ function renderer(scheme: RadialResolvedScheme): EdgeRenderer {
 		camera: new OrthographicCamera(), renderer: { render() {} },
 		nodeGeometry: null, nodeMaterial: null, currentLabelVisibility: 'hover',
 	}) as EdgeRenderer;
-	result.buildEdges([hierarchy], layout, 'hierarchy');
-	result.buildEdges(links, layout, 'links');
+	result.buildEdges([hierarchy], 'hierarchy');
+	result.buildEdges(links, 'links');
 	result.buildNodes(graph, layout);
 	result.setActive(emptyActiveState(), 'hover');
 	return result;
