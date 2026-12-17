@@ -103,7 +103,7 @@ describe('automatic radial labels', () => {
 		expect(r.labelElements.has('Hub')).toBe(false);
 	});
 
-	it('reserves space for active and pinned names but hides both if they collide', () => {
+	it('reserves space for active and pinned names even when the two overlap', () => {
 		const r = renderer([
 			{ node: node('Folder', 'folder'), x: 0 },
 			{ node: node('Hovered'), x: 0 },
@@ -112,9 +112,45 @@ describe('automatic radial labels', () => {
 		r.active.activeNodeId = 'Hovered';
 		r.active.pinnedNodeIds.add('Pinned');
 		r.setView(0, 0, 0.001);
-		expect(r.labelElements.size).toBe(0);
+		expect([...r.labelElements.keys()].sort()).toEqual(['Hovered', 'Pinned']);
 		r.setView(0, 0, 0.1);
 		expect([...r.labelElements.keys()].sort()).toEqual(['Hovered', 'Pinned']);
+	});
+
+	it.each(['auto', 'hover'] as const)('shows five overlapping highlights and hides a separate group of six in %s mode', (mode) => {
+		const labels = Array.from({ length: 11 }, (_, i) => ({
+			node: node(`Item${i}`, 'note', { title: `A long name spanning multiple grid cells ${i}` }),
+			x: i < 5 ? -260 : 260,
+		}));
+		const r = renderer([
+			...labels,
+			{ node: node('Root', 'folder'), x: -260 },
+			{ node: node('Focus'), x: -260 },
+			{ node: node('Ordinary'), x: 260 },
+		], { rootId: 'Root', focusId: 'Focus' });
+		for (const { node } of labels) r.active.labelNodes.add(node.id);
+		r.active.activeNodeId = 'Item0';
+		r.updateLabels(mode);
+		expect([...r.labelElements.keys()].sort()).toEqual(['Item0', 'Item1', 'Item2', 'Item3', 'Item4']);
+		expect(r.labelElements.get('Item0')!.className).toContain('is-active');
+		r.active.activeNodeId = 'Item6';
+		r.updateLabels(mode);
+		expect([...r.labelElements.keys()].sort()).toEqual(['Item0', 'Item1', 'Item2', 'Item3', 'Item4', 'Item6']);
+		expect(r.labelElements.get('Item0')!.className).not.toContain('is-active');
+		expect(r.labelElements.get('Item6')!.className).toContain('is-active');
+	});
+
+	it('hides a chain of overlapping names together and rechecks it on zoom', () => {
+		// Only immediate neighbors overlap at 1x. The chain extends beyond the sixth name.
+		const labels = Array.from({ length: 9 }, (_, i) => ({ node: node(`Item${i}`, 'note', { title: 'ABCD' }), x: i * 28 }));
+		const r = renderer(labels);
+		for (const { node } of labels) r.active.labelNodes.add(node.id);
+		r.updateLabels('hover');
+		expect(r.labelElements.size).toBe(0);
+		r.setView(0, 0, 2);
+		expect(r.labelElements.size).toBe(9);
+		r.setView(0, 0, 1);
+		expect(r.labelElements.size).toBe(0);
 	});
 
 	it('gives the highlighted name priority over unrelated root and focus names in hover-only mode', () => {
@@ -154,7 +190,11 @@ describe('automatic radial labels', () => {
 	});
 
 	it('reuses font widths across pan, zoom and hover, then refreshes them on a style change', () => {
-		const r = renderer([{ node: node('iiiiiiii'), x: 0 }, { node: node('llllllll'), x: 3600 }]);
+		// A wider font joins two independent groups of three.
+		const labels = Array.from({ length: 6 }, (_, i) => ({
+			node: node(`Item${i}`, 'note', { title: i < 3 ? 'iiiiiiii' : 'llllllll' }), x: i < 3 ? 0 : 3600,
+		}));
+		const r = renderer(labels);
 		let width = 3;
 		const measureText = vi.fn(() => ({ width }));
 		const ownerDocument = {
@@ -162,10 +202,10 @@ describe('automatic radial labels', () => {
 			createElement: () => ({ getContext: () => ({ measureText }) }),
 		};
 		Object.assign(r, { labelRoot: { ownerDocument, createDiv: () => new TestLabel() } });
-		const highlighted = { ...emptyActiveState(), hasActive: true, labelNodes: new Set(['iiiiiiii', 'llllllll']) };
+		const highlighted = { ...emptyActiveState(), hasActive: true, labelNodes: new Set(labels.map(({ node }) => node.id)) };
 		r.active = highlighted;
 		r.setView(0, 0, 0.01);
-		expect(r.labelElements.size).toBe(2);
+		expect(r.labelElements.size).toBe(6);
 		const measured = measureText.mock.calls.length;
 		expect(measured).toBeGreaterThan(0);
 		r.setView(10, 0, 0.01);
@@ -174,13 +214,13 @@ describe('automatic radial labels', () => {
 		r.updateLabels();
 		r.active = highlighted;
 		r.updateLabels();
-		expect(r.labelElements.size).toBe(2);
+		expect(r.labelElements.size).toBe(6);
 		expect(measureText).toHaveBeenCalledTimes(measured);
 		width = 10;
 		r.refreshLabelStyle();
 		expect(r.labelElements.size).toBe(0);
 		r.setView(0, 0, 0.1);
-		expect(r.labelElements.size).toBe(2);
+		expect(r.labelElements.size).toBe(6);
 	});
 
 	it('does not let offscreen or unrevealed folders suppress a visible note', () => {

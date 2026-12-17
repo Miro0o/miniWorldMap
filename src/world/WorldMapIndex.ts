@@ -106,6 +106,9 @@ export class WorldMapIndex {
 		if (!this.model || records !== this.records || resolved !== this.resolved
 			|| (settings.includeUnresolvedLinks && unresolved !== this.unresolved)
 			|| key !== this.indexSettingsKey || rootTitle !== this.rootTitle) {
+			// The model shares a worker with layout. Once its inputs really
+			// change, the new snapshot need not queue behind obsolete placement.
+			if (this.model) this.computation.cancelLayout();
 			const model = await this.computation.buildModel({ records, resolved, unresolved, settings: indexSettings, rootTitle });
 			if (!model || cancelled()) return;
 			this.model = model;

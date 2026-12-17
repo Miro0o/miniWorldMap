@@ -43,12 +43,11 @@ export class RadialLabelLayer {
 			this.releaseTimer = window.setTimeout(() => this.releaseCanvas(), IDLE_RELEASE_MS);
 		}
 
-		// Root names retain their special outline and z-index. Automatic names
-		// paint above required names in planner order, just like the CSS layer.
+		// Keep the active name above other text, even while the canvas is repainting.
 		this.retained.clear();
 		let previous: HTMLElement | null = batched ? batched.element : null;
 		for (const label of labels) {
-			if (batched && label.direct && !label.root) continue;
+			if (batched && label.direct && !label.root && !label.active) continue;
 			const { id, title } = label.node;
 			this.retained.add(id);
 			let el = this.elements.get(id);
@@ -57,7 +56,8 @@ export class RadialLabelLayer {
 				el.setText(title);
 				this.elements.set(id, el);
 			}
-			const cls = 'mwm-radial-label' + (label.root ? ' is-root' : label.strong ? ' is-strong' : '') + (label.dim ? ' is-dim' : '');
+			const cls = 'mwm-radial-label' + (label.root ? ' is-root' : label.strong ? ' is-strong' : '')
+				+ (label.active ? ' is-active' : '') + (label.dim ? ' is-dim' : '');
 			if (el.className !== cls) el.className = cls;
 			const style = el.style;
 			const size = String(Number(label.fontSize.toFixed(2))) + 'px';

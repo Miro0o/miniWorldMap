@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.4
+
+- Rotate the 2D map with `Shift` + drag or use the **View** panel to adjust the angle, rotate 180°, or reset. Labels stay upright, and back and forward navigation restore each view's angle, center, and zoom.
+- Rename the branch curvature setting to **Ring twist** to distinguish it from whole-map rotation.
+- Show all highlighted names in groups of up to five overlapping labels. In denser groups, keep the hovered or selected name visible along with all highlighted nodes and routes.
+- Open the 2D map directly at a fitted overview. Handle metadata changes during startup and defer fitting hidden panes until they become visible.
+
 ## 0.5.3
 
 - Show every node and eligible note link under **Full current root**, even when the map exceeds the atlas limits.

@@ -10,7 +10,7 @@ import { Radial2DController } from '../src/view/Radial2DController';
 import { RadialViewHistory, type RadialViewEntry } from '../src/view/RadialViewHistory';
 
 function entry(rootPath: string): RadialViewEntry {
-	return { state: { ...defaultVisibleGraphState(mergeSettings(null).radial), rootPath }, view: { centerX: 0, centerY: 0, zoom: 1 } };
+	return { state: { ...defaultVisibleGraphState(mergeSettings(null).radial), rootPath }, view: { centerX: 0, centerY: 0, zoom: 1, rotation: 0 } };
 }
 
 describe('bounded map navigation history', () => {
@@ -19,7 +19,7 @@ describe('bounded map navigation history', () => {
 		expect(history.canGoBack || history.canGoForward).toBe(false);
 		for (const root of ['A', 'B', 'C']) history.push(entry(root));
 		history.go(-1);
-		history.push({ ...entry('B'), view: { centerX: 50, centerY: 20, zoom: 0.1 } });
+		history.push({ ...entry('B'), view: { centerX: 50, centerY: 20, zoom: 0.1, rotation: Math.PI } });
 		expect(history.canGoForward).toBe(true);
 		history.go(1);
 		expect(history.current?.state.rootPath).toBe('C');
@@ -91,11 +91,11 @@ async function fixture() {
 	const controller = new Radial2DController(app, { empty() {}, removeClass() {} } as unknown as HTMLElement, settings, () => {}, () => {}, () => {});
 	controllers.push(controller);
 	controller.load();
-	const view = { centerX: 0, centerY: 0, zoom: 1 };
+	const view = { centerX: 0, centerY: 0, zoom: 1, rotation: 0 };
 	const renderer = {
 		getView: () => ({ ...view }),
-		setView: (centerX: number, centerY: number, zoom: number) => Object.assign(view, { centerX, centerY, zoom }),
-		setData: vi.fn(), resize() {}, beginRenderBatch() {}, endRenderBatch() {},
+		setView: (centerX: number, centerY: number, zoom: number, rotation = view.rotation) => Object.assign(view, { centerX, centerY, zoom, rotation }),
+		prepare() {}, setData: vi.fn(), resize() {}, beginRenderBatch() {}, endRenderBatch() {},
 		showLoadingMask() {}, playRevealFromRoot() {}, clearLoadingMask() {}, setActive: vi.fn(), dispose() {},
 		nodePoint: (id: string) => internals.layout.positions.get(id),
 		fitToLayout: () => { Object.assign(view, { centerX: 0, centerY: 0, zoom: 0.5 }); return true; },
@@ -114,11 +114,11 @@ async function fixture() {
 describe('2D history integration', () => {
 	it.each([0.002, 0.2])('preserves visual spacing and records search framing at zoom %s', async (zoom) => {
 		const { internals, view, settle } = await fixture();
-		Object.assign(view, { zoom });
+		Object.assign(view, { zoom, rotation: Math.PI / 3 });
 		const spacing = internals.layout.positions.get('')!.siblingSpacing!;
 		const search = internals.openSearchNodeAsRoot('A'); await settle(); await search;
 		const point = internals.layout.positions.get('A')!;
-		expect(view).toEqual({ centerX: point.x, centerY: point.y, zoom: zoom * (spacing / point.siblingSpacing!) });
+		expect(view).toEqual({ centerX: point.x, centerY: point.y, zoom: zoom * (spacing / point.siblingSpacing!), rotation: Math.PI / 3 });
 		expect(internals.history.current?.view).toEqual(view);
 	});
 
@@ -132,7 +132,7 @@ describe('2D history integration', () => {
 				expect.any(String),
 			);
 		};
-		const start = { centerX: 123, centerY: -456, zoom: 0.002 };
+		const start = { centerX: 123, centerY: -456, zoom: 0.002, rotation: Math.PI };
 		Object.assign(view, start);
 		internals.state.atlasDepth = 2;
 		await internals.queueRebuild('depth');
@@ -142,7 +142,7 @@ describe('2D history integration', () => {
 		internals.selectedNodeId = internals.state.selectedNodeId = internals.hoverNodeId = 'A';
 		await navigate('A');
 		expectNoSelection();
-		const second = { centerX: 777, centerY: 888, zoom: 0.15 };
+		const second = { centerX: 777, centerY: 888, zoom: 0.15, rotation: -Math.PI / 4 };
 		Object.assign(view, second);
 		internals.state.atlasDepth = 3;
 		internals.selectedLink = internals.state.selectedLink = internals.hoverLink = internals.graph.hierarchyEdges[0]!;
@@ -234,7 +234,7 @@ describe('2D history integration', () => {
 
 	it('preserves a pending history camera when a metadata rebuild supersedes its layout', async () => {
 		const { internals, view, navigate, settle } = await fixture();
-		const saved = { centerX: 10, centerY: -90, zoom: 0.04 };
+		const saved = { centerX: 10, centerY: -90, zoom: 0.04, rotation: Math.PI / 2 };
 		Object.assign(view, saved);
 		await navigate('A');
 		let resolveLayout!: (layout: RadialLayout) => void;
@@ -251,7 +251,7 @@ describe('2D history integration', () => {
 
 	it('fits a new root when a metadata rebuild supersedes its pending navigation', async () => {
 		const { internals, view, renderer, settle, go } = await fixture();
-		const previousView = { centerX: 12345, centerY: -67890, zoom: 0.003 };
+		const previousView = { centerX: 12345, centerY: -67890, zoom: 0.003, rotation: Math.PI / 6 };
 		Object.assign(view, previousView);
 		const old = internals.layout;
 		let resolveLayout!: (layout: RadialLayout) => void;
@@ -294,7 +294,7 @@ describe('2D history integration', () => {
 		const search = internals.openSearchNodeAsRoot('A'); await settle();
 		await internals.queueRebuild('metadata');
 		const point = internals.layout.positions.get('A')!;
-		expect(view).toEqual({ centerX: point.x, centerY: point.y, zoom: 0.003 * previousSpacing / point.siblingSpacing! });
+		expect(view).toEqual({ centerX: point.x, centerY: point.y, zoom: 0.003 * previousSpacing / point.siblingSpacing!, rotation: 0 });
 		const destination = { ...view };
 		resolveLayout(old); await search;
 		expect(view).toEqual(destination);

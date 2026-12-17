@@ -21,9 +21,9 @@ const scopes: [HierarchyHighlightMode | null, [string, string][]][] = [
 	['hierarchy-all', [['', 'A'], ['A', 'A/B'], ['A/B', 'A/B/Direct.md'], ['A/B', 'A/B/Deep'], ['A/B/Deep', 'A/B/Deep/Leaf.md']]],
 ];
 
-function controller(mode: string, nodeId: string | null = 'A/B') {
+function controller(mode: string, nodeId: string | null = 'A/B', source = graph) {
 	return Object.assign(Object.create(Radial2DController.prototype), {
-		graph, highlightIndex: createHighlightIndex(graph), state: { hoverHighlightMode: mode },
+		graph: source, highlightIndex: createHighlightIndex(source), state: { hoverHighlightMode: mode },
 		hoverNodeId: nodeId, selectedNodeId: null, hoverLink: null, selectedLink: null,
 		pinnedPaths: [] as { kind: string; nodeId: string; mode: string; active: boolean; groupIds: string[] }[], pinGroups: [],
 	}) as {
@@ -35,65 +35,94 @@ function controller(mode: string, nodeId: string | null = 'A/B') {
 }
 
 describe('2D highlight labels', () => {
-	const view = { width: 1440, height: 900, centerX: 0, centerY: 0 };
+	const view = { width: 1440, height: 900, centerX: 0, centerY: 0, rotation: 0 };
 	const offsets = new Map([['', -600], ['A', -400], ['A/B', -200], ['A/B/Direct.md', 100],
 		['A/B/Deep', 200], ['A/B/Deep/Leaf.md', 500], ['Other.md', 620]]);
 	const positions = new Map(graph.nodes.map((node) => [node.id, makePoint(offsets.get(node.id)!, 0, node.depth, 6, false)]));
 
 	it.each(['auto', 'hover'] as const)('shows a readable path beside a dense subtree at overview scale in %s mode', (mode) => {
+		const branch = completeGraph(Array.from({ length: 7 }, (_, i) => ({
+			path: `A/B/Child${i}.md`, basename: `Child${i}`, kind: 'note',
+		})));
+		const points = new Map(branch.nodes.map((node) => [node.id, makePoint(8000, 0, node.depth, 6, false)]));
 		// Two 9.5px names fit on lines 14px apart, even though their usual spacing would overlap.
-		const points = new Map(positions);
 		points.set('', makePoint(-6000, 0, 0, 6, false));
 		points.set('A', makePoint(0, 0, 1, 6, false));
 		points.set('A/B', makePoint(1400, -Math.PI / 2, 2, 6, false));
-		points.set('A/B/Deep', makePoint(8000, 0, 3, 6, false));
-		points.set('A/B/Direct.md', makePoint(8300, 0, 3, 6, false));
-		points.set('A/B/Deep/Leaf.md', makePoint(15000, 0, 4, 6, false));
-		const planner = new RadialLabelPlanner(graph, points, graph.nodes);
-		const c = controller('hierarchy-all');
+		points.set('A/B/Child6.md', makePoint(15000, 0, 3, 6, false));
+		const planner = new RadialLabelPlanner(branch, points, branch.nodes);
+		const c = controller('hierarchy-all', 'A/B', branch);
 		const names = () => planner.plan({ ...view, zoom: 0.01 }, c.resolveActiveState(), mode, PALETTES.day)
 			.map((item) => item.node.id).sort();
-		const readable = ['', 'A', 'A/B', 'A/B/Deep/Leaf.md'];
+		const readable = ['', 'A', 'A/B', 'A/B/Child6.md'];
 		expect(names()).toEqual(readable);
 		c.selectedNodeId = c.hoverNodeId;
 		c.hoverNodeId = null;
 		expect(names()).toEqual(readable);
-		expect(c.resolveActiveState().highlightedEdges.size).toBe(5);
+		expect(c.resolveActiveState().highlightedEdges.size).toBe(9);
 	});
 
-	it.each(['auto', 'hover'] as const)('keeps crowded siblings hidden after click and pointer leave in %s mode', (mode) => {
+	it.each(['auto', 'hover'] as const)('keeps small overlaps visible after click and pointer leave in %s mode', (mode) => {
 		const planner = new RadialLabelPlanner(graph, positions, graph.nodes);
 		const c = controller('hierarchy-all');
 		const active = c.resolveActiveState();
 		const labels = (zoom: number) => planner.plan({ ...view, zoom }, c.resolveActiveState(), mode, PALETTES.night)
 			.filter((item) => active.relatedNodes.has(item.node.id)).map((item) => item.node.id).sort();
-		const sparse = ['', 'A', 'A/B', 'A/B/Deep/Leaf.md'];
-		expect(labels(0.22)).toEqual(sparse);
+		const all = [...active.relatedNodes].sort();
+		expect(labels(0.001)).toEqual(['A/B']);
+		expect(labels(0.22)).toEqual(all);
 		c.selectedNodeId = c.hoverNodeId;
-		expect(labels(0.22)).toEqual(sparse);
+		expect(labels(0.001)).toEqual(['A/B']);
+		expect(labels(0.22)).toEqual(all);
 		c.hoverNodeId = null;
-		expect(labels(0.22)).toEqual(sparse);
+		expect(labels(0.22)).toEqual(all);
 		expect(c.resolveActiveState()).toBe(active);
-		expect(labels(1)).toEqual([...active.relatedNodes].sort());
-		expect(labels(0.22)).toEqual(sparse);
+		expect(labels(0.001)).toEqual(['A/B']);
+		expect(labels(0.22)).toEqual(all);
 		expect(active.highlightedEdges.size).toBe(5);
 	});
 
-	it('ignores unrevealed descendants and keeps automatic names out of a crowded branch', () => {
-		const points = new Map(positions);
-		points.set('A/B/Deep/Leaf.md', makePoint(100, 0, 4, 6, false));
-		points.set('Other.md', makePoint(100, 0, 1, 6, false));
-		const planner = new RadialLabelPlanner(graph, points, graph.nodes);
-		const active = controller('hierarchy-descendants').resolveActiveState();
-		const atDepth = (depth: number) => planner.plan({ ...view, zoom: 1 }, active, 'auto', PALETTES.day, depth)
+	it('keeps the hovered name above a crowded pinned branch and restores the selection on leave', () => {
+		const planner = new RadialLabelPlanner(graph, positions, graph.nodes);
+		const c = controller('none', null);
+		c.pinnedPaths.push({ kind: 'node', nodeId: 'A/B', mode: 'hierarchy-all', active: true, groupIds: [] });
+		const names = () => planner.plan({ ...view, zoom: 0.001 }, c.resolveActiveState(), 'hover', PALETTES.day)
 			.map((item) => item.node.id);
-		const partial = atDepth(3);
-		expect(partial).toContain('A/B/Direct.md');
-		expect(partial).not.toContain('Other.md');
-		const full = atDepth(4);
-		expect(full).not.toContain('A/B/Direct.md');
-		expect(full).not.toContain('A/B/Deep/Leaf.md');
-		expect(full).not.toContain('Other.md');
+		expect(names()).toEqual([]);
+		c.selectedNodeId = 'A/B/Direct.md';
+		expect(names()).toEqual(['A/B/Direct.md']);
+		c.hoverNodeId = '';
+		expect(names()).toEqual(['']);
+		c.hoverNodeId = null;
+		expect(names()).toEqual(['A/B/Direct.md']);
+		c.selectedNodeId = null;
+		expect(names()).toEqual([]);
+	});
+
+	it('moves the active name above a node at the bottom edge and lets it leave the viewport with the node', () => {
+		const points = new Map(positions);
+		points.set('A/B', { ...points.get('A/B')!, x: 719, y: -449 });
+		const planner = new RadialLabelPlanner(graph, points, graph.nodes);
+		const active = controller('none').resolveActiveState();
+		const current = (centerY: number) => planner.plan({ ...view, centerY, zoom: 1 }, active, 'hover', PALETTES.day)
+			.find((label) => label.active);
+		const edge = current(0)!;
+		expect(edge.node.id).toBe('A/B');
+		expect(edge.y + edge.fontSize * 1.17).toBeLessThan(view.height);
+		expect(edge.x).toBeLessThan(view.width - 1);
+		expect(current(200)).toBeUndefined();
+	});
+
+	it('ignores unrevealed descendants and keeps automatic names out of a crowded branch', () => {
+		const points = new Map(graph.nodes.map((node) => [node.id, makePoint(0, 0, node.depth, 6, false)]));
+		const planner = new RadialLabelPlanner(graph, points, graph.nodes);
+		const active = controller('hierarchy-all').resolveActiveState();
+		const atDepth = (depth: number) => planner.plan({ ...view, zoom: 1 }, active, 'auto', PALETTES.day, depth)
+			.map((item) => item.node.id).sort();
+		const five = ['', 'A', 'A/B', 'A/B/Deep', 'A/B/Direct.md'];
+		expect(atDepth(3)).toEqual(five);
+		expect(atDepth(4)).toEqual(['A/B']);
+		expect(atDepth(3)).toEqual(five);
 	});
 
 	it('checks ancestors, pins, link endpoints and the active node for collisions too', () => {
@@ -103,7 +132,7 @@ describe('2D highlight labels', () => {
 		const active = c.resolveActiveState();
 		const labels = (zoom: number) => planner.plan({ ...view, zoom }, active, 'hover', PALETTES.day)
 			.map((item) => item.node.id).sort();
-		expect(labels(0.001)).toEqual([]);
+		expect(labels(0.001)).toEqual(['A/B']);
 		expect(labels(1)).toEqual(['', 'A', 'A/B', 'A/B/Deep', 'A/B/Deep/Leaf.md', 'Other.md']);
 		expect(active.pinnedNodeIds.has('A/B/Deep')).toBe(true);
 		expect(active.highlightedEdges.size).toBe(4);

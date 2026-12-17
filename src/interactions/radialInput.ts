@@ -1,6 +1,8 @@
 import type { RadialRenderer } from '../render/RadialRenderer';
+import { RadialTransform, type RadialCameraView } from '../render/radialCamera';
 
 interface Handlers {
+	rotated(rotation: number): void;
 	hover(x: number, y: number): void;
 	leave(): void;
 	click(x: number, y: number, event: PointerEvent): void;
@@ -8,8 +10,18 @@ interface Handlers {
 	menu(x: number, y: number, event: MouseEvent): void;
 }
 
-type CameraView = ReturnType<RadialRenderer['getView']>;
-type Drag = CameraView & { pointerId: number; startX: number; startY: number; moved: boolean };
+interface Drag extends RadialCameraView {
+	pointerId: number;
+	startX: number;
+	startY: number;
+	moved: boolean;
+	pivot?: { x: number; y: number; startAngle: number | null };
+}
+
+function pointerAngle(dx: number, dy: number): number | null {
+	// Near the pivot even a one-pixel movement can reverse the direction.
+	return Math.hypot(dx, dy) < 8 ? null : Math.atan2(dy, dx);
+}
 
 /** Compose all wheel deltas about their own anchors, but commit the camera
  * and pick the latest pointer position only once per animation frame. */
@@ -18,7 +30,7 @@ export function bindRadialInput(renderer: RadialRenderer, handlers: Handlers): (
 	const win = canvas.ownerDocument?.defaultView ?? window;
 	let drag: Drag | null = null;
 	let frame = 0;
-	let camera: CameraView | null = null;
+	let camera: RadialCameraView | null = null;
 	let pointer: { x: number; y: number } | null = null;
 
 	function flush() {
@@ -28,7 +40,10 @@ export function bindRadialInput(renderer: RadialRenderer, handlers: Handlers): (
 		camera = pointer = null;
 		if (view && point) renderer.beginRenderBatch();
 		try {
-			if (view) renderer.setView(view.centerX, view.centerY, view.zoom);
+			if (view) {
+				renderer.setView(view.centerX, view.centerY, view.zoom, view.rotation);
+				if (drag?.pivot) handlers.rotated(renderer.getView().rotation);
+			}
 			if (point) {
 				const rect = canvas.getBoundingClientRect();
 				handlers.hover(point.x - rect.left, point.y - rect.top);
@@ -47,11 +62,12 @@ export function bindRadialInput(renderer: RadialRenderer, handlers: Handlers): (
 		const rect = canvas.getBoundingClientRect();
 		const view = camera ?? renderer.getView();
 		const zoom = renderer.clampZoom(view.zoom * Math.pow(1.45, -event.deltaY / 120));
-		const shift = 1 / view.zoom - 1 / zoom;
+		const shift = new RadialTransform(view.rotation, 1 / view.zoom - 1 / zoom);
+		const dx = event.clientX - rect.left - rect.width / 2, dy = event.clientY - rect.top - rect.height / 2;
 		camera = {
-			centerX: view.centerX + (event.clientX - rect.left - rect.width / 2) * shift,
-			centerY: view.centerY - (event.clientY - rect.top - rect.height / 2) * shift,
-			zoom,
+			...view, zoom,
+			centerX: view.centerX + shift.x(dx, dy),
+			centerY: view.centerY + shift.y(dx, dy),
 		};
 		schedule();
 	}
@@ -60,6 +76,11 @@ export function bindRadialInput(renderer: RadialRenderer, handlers: Handlers): (
 		flush();
 		canvas.focus();
 		drag = { ...renderer.getView(), pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false };
+		if (event.shiftKey) {
+			const rect = canvas.getBoundingClientRect();
+			const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+			drag.pivot = { x, y, startAngle: pointerAngle(event.clientX - x, event.clientY - y) };
+		}
 		canvas.setPointerCapture?.(event.pointerId);
 	}
 	function onMove(event: PointerEvent) {
@@ -67,8 +88,17 @@ export function bindRadialInput(renderer: RadialRenderer, handlers: Handlers): (
 			if (event.pointerId !== drag.pointerId) return;
 			const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
 			drag.moved ||= Math.hypot(dx, dy) > 3;
-			const zoom = (camera ?? renderer.getView()).zoom;
-			camera = { centerX: drag.centerX - dx / zoom, centerY: drag.centerY + dy / zoom, zoom };
+			const view = camera ?? renderer.getView();
+			if (drag.pivot) {
+				const pivot = drag.pivot;
+				const angle = pointerAngle(event.clientX - pivot.x, event.clientY - pivot.y);
+				if (!drag.moved || angle === null) return;
+				pivot.startAngle ??= angle;
+				camera = { ...view, rotation: drag.rotation + (angle - pivot.startAngle) };
+			} else {
+				const world = new RadialTransform(view.rotation, 1 / view.zoom);
+				camera = { ...view, centerX: drag.centerX - world.x(dx, dy), centerY: drag.centerY - world.y(dx, dy) };
+			}
 		} else {
 			pointer = { x: event.clientX, y: event.clientY };
 		}
@@ -77,6 +107,7 @@ export function bindRadialInput(renderer: RadialRenderer, handlers: Handlers): (
 	function onUp(event: PointerEvent) {
 		if (!drag || event.pointerId !== drag.pointerId) return;
 		const moved = drag.moved;
+		if (moved && drag.pivot) pointer = { x: event.clientX, y: event.clientY };
 		flush();
 		drag = null;
 		canvas.releasePointerCapture?.(event.pointerId);

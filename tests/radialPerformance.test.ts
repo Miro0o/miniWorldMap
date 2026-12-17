@@ -8,10 +8,10 @@ import { RadialLabelPlanner } from '../src/render/radialLabelPlacement';
 import { createHighlightIndex } from '../src/view/radialHighlights';
 import { completeGraph } from './helpers/radialFixtures';
 
-const view = { width: 1440, height: 900, centerX: 0, centerY: 0, zoom: 1 };
+const view = { width: 1440, height: 900, centerX: 0, centerY: 0, zoom: 1, rotation: 0 };
 
 describe('dense 2D selections', () => {
-	it('keeps every route while hiding overlapping names in both label modes', () => {
+	it('keeps every route and the active name in a crowded selection in both label modes', () => {
 		const graph = completeGraph(Array.from({ length: 3200 }, (_, i) => ({
 			path: `A/B/Group ${i % 16}/Note ${i}.md`, basename: `Note ${i}`, kind: 'note',
 		})));
@@ -28,7 +28,8 @@ describe('dense 2D selections', () => {
 		}]));
 		const planner = new RadialLabelPlanner(graph, positions, graph.nodes);
 		for (const visibility of ['auto', 'hover'] as const) {
-			expect(planner.plan({ ...view, zoom: 0.00001 }, state, visibility, PALETTES.day)).toHaveLength(0);
+			const crowded = planner.plan({ ...view, zoom: 0.00001 }, state, visibility, PALETTES.day);
+			expect(crowded.map((label) => label.node.id)).toEqual(['A/B']);
 			// Once there is room, direct labels still bypass the automatic label budget.
 			const labels = planner.plan({ ...view, width: 14400, height: 1800 }, state, visibility, PALETTES.day);
 			expect(labels.length).toBe(graph.nodes.length);

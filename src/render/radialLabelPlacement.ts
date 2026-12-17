@@ -6,34 +6,61 @@ import type { RadialPalette } from './radialAppearance';
 import type { LabelVisibility } from '../settings';
 import { clampNumber, smoothstep, nodePointSize, nodeScreenScale, nodeVisualPointSize, MIN_RADIAL_ZOOM, MAX_RADIAL_ZOOM } from './radialScale';
 import type { SpatialBounds } from './SpatialIndex';
+import { RadialTransform, type RadialCameraView } from './radialCamera';
 
 // A cell roughly fits a single line. Taller cells make dense rings scan many
 // unrelated rows. Numeric keys avoid allocating strings for every candidate.
 const CELL_WIDTH = 96;
 const CELL_HEIGHT = 24;
 const ROW_STRIDE = 65536;
+const MAX_OVERLAPPING_HIGHLIGHTS = 5;
 
 interface LabelBounds extends SpatialBounds {
 	highlighted?: boolean;
+	crowded?: boolean;
 }
 
 /** Screen-space grid rebuilt per frame; dense maps do not require all-pairs label checks. */
 export class RadialLabelOccupancy {
 	private readonly cells = new Map<number, LabelBounds[]>();
+	private readonly group: LabelBounds[] = [];
+	private highlightedCount = 0;
 
 	intersects(bounds: SpatialBounds): boolean {
 		return this.visit(bounds, 'check');
 	}
 
-	intersectsOther(bounds: LabelBounds): boolean {
-		return this.visit(bounds, 'checkOthers');
+	/** Called after all direct names are indexed, before placing automatic names. */
+	shouldHideDirect(bounds: LabelBounds): boolean {
+		if (!bounds.highlighted) return this.visit(bounds, 'checkOthers');
+		if (this.highlightedCount <= MAX_OVERLAPPING_HIGHLIGHTS) return false;
+		if (bounds.crowded !== undefined) return bounds.crowded;
+
+		// Follow connected overlaps only until the sixth distinct name or a
+		// known crowded group. Later searches can stop at any marked member.
+		const group = this.group;
+		if (group.length > 1) group.length = 1;
+		group[0] = bounds;
+		let crowded = false;
+		for (let i = 0; i < group.length; i++) {
+			if (this.visit(group[i]!, 'checkOthers', group)) {
+				crowded = true;
+				break;
+			}
+		}
+		for (const member of group) member.crowded = crowded;
+		return crowded;
 	}
 
 	add(bounds: LabelBounds): void {
+		if (bounds.highlighted) {
+			bounds.crowded = undefined;
+			this.highlightedCount++;
+		}
 		this.visit(bounds, 'add');
 	}
 
-	private visit(bounds: LabelBounds, action: 'add' | 'check' | 'checkOthers'): boolean {
+	private visit(bounds: LabelBounds, action: 'add' | 'check' | 'checkOthers', group?: LabelBounds[]): boolean {
 		const left = Math.floor(bounds.minX / CELL_WIDTH), right = Math.floor(bounds.maxX / CELL_WIDTH);
 		const top = Math.floor(bounds.minY / CELL_HEIGHT), bottom = Math.floor(bounds.maxY / CELL_HEIGHT);
 		for (let y = top; y <= bottom; y++) {
@@ -48,7 +75,12 @@ export class RadialLabelOccupancy {
 						if (action === 'checkOthers' && other === bounds) continue;
 						// An unrelated root or focus name yields to the highlighted path.
 						if (bounds.highlighted && !other.highlighted) continue;
-						if (bounds.minY < other.maxY && bounds.maxY > other.minY && bounds.minX < other.maxX && bounds.maxX > other.minX) return true;
+						if (bounds.minY >= other.maxY || bounds.maxY <= other.minY || bounds.minX >= other.maxX || bounds.maxX <= other.minX) continue;
+						if (!group || other.crowded) return true;
+						// A wide or wrapped name can occur in several grid cells.
+						if (group.includes(other)) continue;
+						group.push(other);
+						if (group.length > MAX_OVERLAPPING_HIGHLIGHTS) return true;
 					}
 				}
 			}
@@ -68,19 +100,29 @@ export function radialLabelBounds(title: string, x: number, y: number, fontSize:
 	let lineWidth = 0;
 	let widestLine = 0;
 	let lines = 1;
+	// The first branch hover can measure thousands of names in one frame.
+	// Reuse the glyph widths for wrapping instead of allocating per word.
+	const widths: number[] = [];
 	// Match normal word wrapping, with anywhere wrapping for names wider than a line.
 	for (const word of title.split(/\s+/u)) {
-		const widths = Array.from(word, (char) => {
+		widths.length = 0;
+		let wordWidth = 0;
+		for (const char of word) {
 			const code = char.charCodeAt(0);
-			return fontSize * (font?.widths[code] || (code > 0xff || /[MW@%]/u.test(char) ? 1 : 0.65));
-		});
-		const wordWidth = widths.reduce((sum, width) => sum + width, 0);
+			const width = fontSize * (font?.widths[code] || (code > 0xff || /[MW@%]/u.test(char) ? 1 : 0.65));
+			wordWidth += width;
+			widths.push(width);
+		}
 		const space = lineWidth > 0 ? fontSize * (font?.widths[32] || 0.4) : 0;
 		if (lineWidth > 0 && lineWidth + space + wordWidth > contentWidth) {
 			widestLine = Math.max(widestLine, lineWidth);
 			lineWidth = 0;
 			lines++;
 		} else lineWidth += space;
+		if (lineWidth === 0 && wordWidth <= contentWidth) {
+			lineWidth = wordWidth;
+			continue;
+		}
 		for (const width of widths) {
 			if (lineWidth > 0 && lineWidth + width > contentWidth) {
 				widestLine = Math.max(widestLine, lineWidth);
@@ -191,10 +233,7 @@ function labelScreenScale(zoom: number): number {
 	return 0.62 + smoothstep(0.06, 1.48, clampedZoom) * 0.88;
 }
 
-export interface LabelView {
-	centerX: number;
-	centerY: number;
-	zoom: number;
+export interface LabelView extends RadialCameraView {
 	width: number;
 	height: number;
 }
@@ -207,6 +246,7 @@ export interface PlacedLabel {
 	maxWidth: number;
 	opacity: number;
 	root: boolean;
+	active: boolean;
 	strong: boolean;
 	dim: boolean;
 	direct: boolean;
@@ -238,8 +278,8 @@ export class RadialLabelPlanner {
 				node, point, score: labelScore(node, point, graph), root: node.id === graph.rootId || node.id === ROOT_ID,
 				x: 0, y: 0, fontSize: 0, maxWidth: 0,
 				text: undefined, highlightText: undefined, highlightFont: undefined,
-				opacity: 1, strong: false, dim: false, direct: false, rank: 0,
-				bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0, highlighted: false },
+				opacity: 1, active: false, strong: false, dim: false, direct: false, rank: 0,
+				bounds: { minX: 0, minY: 0, maxX: 0, maxY: 0, highlighted: false, crowded: undefined },
 			});
 		}
 		this.ranked.sort((a, b) => labelPriority(b.node, graph) - labelPriority(a.node, graph) || b.score - a.score);
@@ -250,18 +290,21 @@ export class RadialLabelPlanner {
 	plan(view: LabelView, active: RadialActiveState, visibility: LabelVisibility, palette: RadialPalette, depthLimit = Infinity,
 		highlightFont?: RadialLabelFont): readonly PlacedLabel[] {
 		const { width, height, centerX, centerY, zoom } = view;
+		const screen = new RadialTransform(view.rotation, zoom);
 		this.placed.length = this.direct.length = this.automatic.length = 0;
 		let rank = 0;
 		for (const item of this.ranked) {
 			if (item.point.depth > depthLimit) continue;
-			const x = (item.point.x - centerX) * zoom + width / 2;
-			const y = (centerY - item.point.y) * zoom + height / 2;
+			const dx = item.point.x - centerX, dy = item.point.y - centerY;
+			const x = screen.x(dx, dy) + width / 2;
+			const y = screen.y(dx, dy) + height / 2;
 			if (x < -160 || y < -80 || x > width + 160 || y > height + 120) continue;
 			const id = item.node.id;
 			item.x = x;
 			item.y = y;
 			item.rank = rank++;
-			item.bounds.highlighted = id === active.activeNodeId || active.labelNodes.has(id) || active.pinnedNodeIds.has(id);
+			item.active = id === active.activeNodeId;
+			item.bounds.highlighted = item.active || active.labelNodes.has(id) || active.pinnedNodeIds.has(id);
 			item.direct = item.bounds.highlighted || item.root || id === this.graph.focusId;
 			if (item.direct) this.direct.push(item);
 			else if (visibility === 'auto') this.automatic.push(item);
@@ -296,7 +339,15 @@ export class RadialLabelPlanner {
 					? item.highlightText ??= radialLabelBounds(node.title, 0, 0, fontSize, maxWidth, 0, highlightFont)
 					: item.text ??= radialLabelBounds(node.title, 0, 0, fontSize, maxWidth, 0);
 				const radius = Math.max(5, nodeVisualPointSize(point.nodeRadius, palette.nodeScale, zoom) * 0.62);
-				item.y += Math.max(9, radius + 6 * scale);
+				const offset = Math.max(9, radius + 6 * scale);
+				let labelY = item.y + offset;
+				// Keep the name of a visible active node inside the map at the edges.
+				if (item.active && item.x >= 0 && item.x <= width && item.y >= 0 && item.y <= height) {
+					const halfWidth = Math.min(text.maxX, width / 2);
+					item.x = clampNumber(item.x, halfWidth, width - halfWidth);
+					if (labelY + text.maxY > height) labelY = Math.max(0, item.y - offset - text.maxY);
+				}
+				item.y = labelY;
 				// Highlighted names need only their text box, including the CSS
 				// padding. Extra spacing is for lower-priority labels.
 				const box = item.bounds;
@@ -319,11 +370,11 @@ export class RadialLabelPlanner {
 				this.placed.push(item);
 			}
 			if (group === this.direct && occupied && this.placed.length > 1) {
-				// Check the entire set before removing either side of a collision.
-				// Keep crowded areas clear of unrelated automatic names as well.
+				// The active name counts toward the group size but always stays visible.
+				// Hidden boxes still reserve space against automatic names.
 				let kept = 0;
 				for (const item of this.placed) {
-					if (occupied.intersectsOther(item.bounds)) continue;
+					if (!item.active && occupied.shouldHideDirect(item.bounds)) continue;
 					this.placed[kept++] = item;
 				}
 				this.placed.length = kept;

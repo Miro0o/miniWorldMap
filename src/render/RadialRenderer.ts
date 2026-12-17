@@ -14,6 +14,7 @@ import { ROOT_ID, type VisibleWorldGraph, type WorldEdge, type WorldNode } from 
 import { emptyActiveState, type RadialActiveState } from '../world/radialActiveState';
 import { RADIAL_NODE_FRAGMENT_SHADER, RADIAL_NODE_VERTEX_SHADER } from './shaders';
 import { SpatialIndex, type SpatialBounds } from './SpatialIndex';
+import { normalizeRotation, RadialTransform, type RadialCameraView } from './radialCamera';
 import { RadialLabelPlanner, type RadialLabelFont } from './radialLabelPlacement';
 import { RadialGeometry } from './RadialGeometry';
 import { RadialRingGuides } from './RadialRingGuides';
@@ -39,7 +40,7 @@ enum Change {
 }
 
 export class RadialRenderer {
-	readonly renderer: WebGLRenderer;
+	private renderer: WebGLRenderer | null = null;
 	readonly camera: OrthographicCamera;
 	readonly domElement: HTMLCanvasElement;
 
@@ -86,19 +87,25 @@ export class RadialRenderer {
 
 	constructor(private container: HTMLElement, private contextMessage: () => string) {
 		this.container.addClass('is-radial-preparing');
-		this.renderer = new WebGLRenderer({ antialias: true, alpha: false });
-		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-		this.renderer.setClearColor(this.background, 1);
-		this.domElement = this.renderer.domElement;
-		this.domElement.classList.add('mwm-radial-canvas');
+		this.domElement = container.createEl('canvas', { cls: 'mwm-radial-canvas' });
 		this.domElement.tabIndex = 0;
-		container.appendChild(this.domElement);
-		this.domElement.addEventListener('webglcontextlost', this.onContextLost);
-		this.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
 		this.labelRoot = container.createDiv({ cls: 'mwm-radial-labels' });
 		this.camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 5000);
 		this.camera.position.set(0, 0, 1000);
 		this.camera.lookAt(0, 0, 0);
+	}
+
+	/** Create the context after the loading UI has painted. Size it once at
+	 * the pane's actual resolution, before the first scene arrives. */
+	prepare(): void {
+		if (this.renderer) return;
+		this.renderer = new WebGLRenderer({ canvas: this.domElement, antialias: true, alpha: false });
+		this.renderer.setDrawingBufferSize(this.width, this.height, Math.min(window.devicePixelRatio || 1, 2));
+		this.renderer.setClearColor(this.background, 1);
+		this.domElement.addEventListener('webglcontextlost', this.onContextLost);
+		this.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
+		this.labelLayer ??= new RadialLabelLayer(this.labelRoot, this.labelElements);
+		this.highlightFont = this.labelLayer.measureHighlightFont();
 	}
 
 	private readonly onContextLost = (event: Event) => {
@@ -120,7 +127,7 @@ export class RadialRenderer {
 		this.scheme = scheme;
 		this.background = background;
 		if (schemeChanged) this.highlightFont = undefined;
-		this.renderer.setClearColor(this.background, 1);
+		this.renderer?.setClearColor(this.background, 1);
 		if (schemeChanged && this.nodeMaterial) {
 			const pixelScale = this.nodeMaterial.uniforms['uPixelScale'];
 			if (pixelScale) pixelScale.value = 1000 * Math.min(window.devicePixelRatio || 1, 2);
@@ -131,6 +138,7 @@ export class RadialRenderer {
 	}
 
 	setData(graph: VisibleWorldGraph, layout: RadialLayout, labelVisibility: LabelVisibility, showRingGuides = false): void {
+		this.prepare();
 		const geometryChanged = this.graph !== graph || this.layout !== layout;
 		this.graph = graph;
 		this.layout = layout;
@@ -206,7 +214,7 @@ export class RadialRenderer {
 		if (w === this.width && h === this.height) return;
 		this.width = w;
 		this.height = h;
-		this.renderer.setSize(this.width, this.height, false);
+		this.renderer?.setSize(this.width, this.height, false);
 		this.camera.left = -this.width / 2;
 		this.camera.right = this.width / 2;
 		this.camera.top = this.height / 2;
@@ -214,18 +222,22 @@ export class RadialRenderer {
 		this.invalidate(Change.Camera | Change.Labels);
 	}
 
-	setView(centerX: number, centerY: number, zoom: number): void {
+	setView(centerX: number, centerY: number, zoom: number, rotation = this.camera.rotation.z): void {
 		const nextZoom = this.clampZoom(zoom);
-		if (this.centerX === centerX && this.centerY === centerY && this.zoom === nextZoom) return;
-		const previousZoom = this.zoom;
+		const nextRotation = normalizeRotation(rotation);
+		const zoomChanged = this.zoom !== nextZoom;
+		const reframe = zoomChanged || this.centerX !== centerX || this.centerY !== centerY;
+		if (!reframe && this.camera.rotation.z === nextRotation) return;
 		this.centerX = Number.isFinite(centerX) ? centerX : 0;
 		this.centerY = Number.isFinite(centerY) ? centerY : 0;
 		this.zoom = nextZoom;
-		this.invalidate(Change.Camera | Change.Labels | (this.zoom !== previousZoom ? Change.Zoom : 0));
+		// A roll leaves the projection and the ring guides' enclosing disc unchanged.
+		if (this.camera.rotation.z !== nextRotation) this.camera.rotation.z = nextRotation;
+		this.invalidate(Change.Labels | (reframe ? Change.Camera : 0) | (zoomChanged ? Change.Zoom : 0));
 	}
 
-	getView(): { centerX: number; centerY: number; zoom: number } {
-		return { centerX: this.centerX, centerY: this.centerY, zoom: this.zoom };
+	getView(): RadialCameraView {
+		return { centerX: this.centerX, centerY: this.centerY, zoom: this.zoom, rotation: this.camera.rotation.z };
 	}
 
 	clampZoom(zoom: number): number {
@@ -251,7 +263,6 @@ export class RadialRenderer {
 		cancelAnimationFrame(this.revealFrame);
 		this.setRevealDepthLimit(Number.POSITIVE_INFINITY);
 		this.clearRevealMask(fade);
-		this.render();
 	}
 
 	beginRenderBatch(): void {
@@ -274,8 +285,11 @@ export class RadialRenderer {
 		const centerX = rootPoint?.x ?? this.layout.width / 2, centerY = rootPoint?.y ?? this.layout.height / 2;
 		// Fit the whole map around the chosen root. A dense pair's readable
 		// zoom is a detail view, not a lower bound on overview framing.
-		const zoom = Math.min(availableWidth / Math.max(1, 2 * Math.max(centerX, this.layout.width - centerX)),
-			availableHeight / Math.max(1, 2 * Math.max(centerY, this.layout.height - centerY)));
+		const width = 2 * Math.max(centerX, this.layout.width - centerX);
+		const height = 2 * Math.max(centerY, this.layout.height - centerY);
+		const cos = Math.abs(Math.cos(this.camera.rotation.z)), sin = Math.abs(Math.sin(this.camera.rotation.z));
+		const zoom = Math.min(availableWidth / Math.max(1, cos * width + sin * height),
+			availableHeight / Math.max(1, sin * width + cos * height));
 		this.setView(centerX, centerY, zoom);
 		return true;
 	}
@@ -366,20 +380,24 @@ export class RadialRenderer {
 			this.highlightSegments?.updateWidth(this.zoom);
 		}
 		if (changes & Change.Labels) this.updateLabels();
-		this.renderer.render(this.scene, this.camera);
+		if (this.graph) this.renderer?.render(this.scene, this.camera);
 	}
 
 	worldToScreen(x: number, y: number): { x: number; y: number } {
+		const screen = new RadialTransform(this.camera.rotation.z, this.zoom);
+		const dx = x - this.centerX, dy = y - this.centerY;
 		return {
-			x: (x - this.centerX) * this.zoom + this.width / 2,
-			y: (this.centerY - y) * this.zoom + this.height / 2,
+			x: screen.x(dx, dy) + this.width / 2,
+			y: screen.y(dx, dy) + this.height / 2,
 		};
 	}
 
 	screenToWorld(x: number, y: number): { x: number; y: number } {
+		const world = new RadialTransform(this.camera.rotation.z, 1 / this.zoom);
+		const dx = x - this.width / 2, dy = y - this.height / 2;
 		return {
-			x: this.centerX + (x - this.width / 2) / this.zoom,
-			y: this.centerY - (y - this.height / 2) / this.zoom,
+			x: this.centerX + world.x(dx, dy),
+			y: this.centerY + world.y(dx, dy),
 		};
 	}
 
@@ -425,7 +443,8 @@ export class RadialRenderer {
 		this.domElement.removeEventListener('webglcontextlost', this.onContextLost);
 		this.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
 		this.disposeObjects();
-		this.renderer.dispose();
+		this.renderer?.dispose();
+		this.renderer = null;
 		window.clearTimeout(this.fadeTimer);
 		this.contextOverlay?.remove();
 		this.revealOverlay?.remove();
@@ -445,11 +464,13 @@ export class RadialRenderer {
 	private ensureRevealOverlay(text: string): void {
 		window.clearTimeout(this.fadeTimer);
 		if (!this.revealOverlay) {
-			this.revealOverlay = this.container.createDiv({ cls: 'mwm-radial-loading gx-mask-text', text });
-			return;
+			this.revealOverlay = this.container.createDiv({ cls: 'mwm-radial-loading', text });
+			if (!this.graph) this.revealOverlay.addClass('is-initial');
+		} else {
+			if (this.graph) this.revealOverlay.removeClass('is-initial');
+			this.revealOverlay.removeClass('is-fading');
+			this.revealOverlay.setText(text);
 		}
-		this.revealOverlay.removeClass('is-fading');
-		this.revealOverlay.setText(text);
 	}
 
 	private clearRevealMask(fade: boolean): void {

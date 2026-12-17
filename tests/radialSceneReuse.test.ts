@@ -68,16 +68,38 @@ function snapshot(renderer: HeadlessRenderer) {
 }
 
 describe('unchanged radial scene reuse', () => {
-	it('reuses a crowded branch without restoring hidden labels on repeated selection', () => {
+	it('keeps labels upright and reuses the selected path when flipping the view', () => {
+		const { renderer, graph, layout } = fixture();
+		renderer.setActive(createHighlightIndex(graph).resolve('A', null, 'hierarchy-parents', [], []), 'hover');
+		const geometry = renderer.highlightSegments.geometry;
+		const select = vi.spyOn(renderer.highlightSegments, 'select');
+		const label = renderer.labelElements.get('A')!;
+		const point = layout.positions.get('A')!;
+		const before = label.style.transform;
+		renderer.setView(layout.centerX, layout.centerY, 0.1, Math.PI);
+		const after = label.style.transform!;
+		expect(after).not.toBe(before);
+		expect(after).toMatch(/^translate3d\(/);
+		expect(parseFloat(after.slice('translate3d('.length))).toBeCloseTo(600 - (point.x - layout.centerX) * 0.1, 1);
+		expect(parseFloat(after.split(',')[1]!)).toBeGreaterThan(400 + (point.y - layout.centerY) * 0.1);
+		expect(renderer.highlightSegments.geometry).toBe(geometry);
+		expect(select).not.toHaveBeenCalled();
+		renderer.setView(layout.centerX, layout.centerY, 0.1, 0);
+		expect(label.style.transform).toBe(before);
+	});
+
+	it('keeps only the active name when reusing a crowded branch on repeated selection', () => {
 		const { renderer, graph, layout } = fixture();
 		const index = createHighlightIndex(graph);
 		renderer.setView(layout.centerX, layout.centerY, 0.001);
 		renderer.setActive(index.resolve('A', null, 'hierarchy-direct-children', [], []), 'auto');
-		expect(renderer.labelElements.size).toBe(0);
+		expect([...renderer.labelElements.keys()]).toEqual(['A']);
+		const current = renderer.labelElements.get('A');
 		const select = vi.spyOn(renderer.highlightSegments, 'select');
 		const dim = vi.spyOn(renderer, 'updateNodeDim');
 		renderer.setActive(index.resolve('A', null, 'hierarchy-direct-children', [], []), 'auto');
-		expect(renderer.labelElements.size).toBe(0);
+		expect([...renderer.labelElements.keys()]).toEqual(['A']);
+		expect(renderer.labelElements.get('A')).toBe(current);
 		expect(select).not.toHaveBeenCalled();
 		expect(dim).not.toHaveBeenCalled();
 	});

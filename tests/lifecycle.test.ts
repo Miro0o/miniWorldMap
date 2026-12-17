@@ -38,7 +38,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(
 describe('map lifecycle', () => {
 	it('uses the layout zoom limit for wheel events and preserves the point beneath the cursor', () => {
 		const listeners = new Map<string, (event: WheelEvent) => void>();
-		const view = { centerX: 5e9, centerY: 5e9, zoom: 1e-5 };
+		const view = { centerX: 5e9, centerY: 5e9, zoom: 1e-5, rotation: 0 };
 		const r = Object.assign(Object.create(RadialRenderer.prototype), {
 			width: 1200, height: 800, layout: { width: 1e10, height: 1e10 },
 			domElement: { addEventListener: (name: string, handler: (event: WheelEvent) => void) => listeners.set(name, handler),

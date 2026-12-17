@@ -83,6 +83,12 @@ interface PinGroup {
 	visible: boolean;
 }
 
+interface RadialScene {
+	graph: VisibleWorldGraph;
+	layoutGraph: VisibleWorldGraph;
+	layout: RadialLayout;
+}
+
 export class Radial2DController extends Component {
 	private index: WorldMapIndex;
 	private state: VisibleGraphState;
@@ -99,6 +105,7 @@ export class Radial2DController extends Component {
 	private languageButton: HTMLButtonElement | null = null;
 	private backButton: HTMLButtonElement | null = null;
 	private forwardButton: HTMLButtonElement | null = null;
+	private syncRotationControl: ((rotation: number) => void) | null = null;
 	private history = new RadialViewHistory();
 	private pendingNavigation:
 		| { type: 'push'; searchView?: { nodeId: string; zoom: number; spacing?: number } }
@@ -117,7 +124,7 @@ export class Radial2DController extends Component {
 	private pinGroupName = '';
 	private pinGroupingMode = false;
 	private disposed = false;
-	private startupSettled = false;
+	private firstLayoutPending = false;
 	private rebuildToken = 0;
 	private revealPending = false;
 	private needsFit = true;
@@ -165,14 +172,11 @@ export class Radial2DController extends Component {
 		this.bindRendererEvents();
 		this.registerVaultEvents();
 		this.renderer.showLoadingMask(this.t('loading.radial'));
-		await this.waitForStartupReady();
+		// Let the themed loading state paint before initializing WebGL. Metadata
+		// readiness and the first paint can progress at the same time.
+		await Promise.all([waitForMetadata(this.app.metadataCache, this), animationFrames(2)]);
 		if (this.disposed) return;
 		await this.queueRebuild('start');
-		if (this.disposed) return;
-		this.startupSettled = true;
-		// Metadata can resolve while the first layout is running. Its event only
-		// invalidates the index during startup, so catch up after that layout.
-		if (this.index.needsRefresh) this.redrawSoon();
 	}
 
 	onunload(): void {
@@ -185,15 +189,23 @@ export class Radial2DController extends Component {
 	}
 
 	resize(): void {
-		this.resizeRenderer(true);
+		const renderer = this.renderer;
+		if (!renderer) return;
+		renderer.beginRenderBatch();
+		try {
+			this.resizeRenderer(true);
+		} finally {
+			renderer.endRenderBatch();
+		}
 	}
 
 	private resizeRenderer(allowFit: boolean): void {
 		if (!this.renderer || !this.canvasHost) return;
-		this.renderer.resize(this.canvasHost.clientWidth, this.canvasHost.clientHeight);
-		if (allowFit && this.needsFit && this.renderer.fitToLayout(this.graph?.rootId ?? ROOT_ID)) {
+		const { clientWidth, clientHeight } = this.canvasHost;
+		if (clientWidth < 8 || clientHeight < 8) return;
+		this.renderer.resize(clientWidth, clientHeight);
+		if (allowFit && this.graph && this.needsFit && this.renderer.fitToLayout(this.graph.rootId)) {
 			this.needsFit = false;
-			return;
 		}
 	}
 
@@ -218,6 +230,7 @@ export class Radial2DController extends Component {
 			await this.rebuildNow(reason, token);
 		} catch (error) {
 			if (this.disposed || token !== this.rebuildToken) return;
+			this.firstLayoutPending = false;
 			this.revealPending = false;
 			new Notice(this.t('loading.radialFailed'));
 			try {
@@ -231,7 +244,11 @@ export class Radial2DController extends Component {
 					this.updateHistoryControls();
 					if (sceneChanged && this.graph && this.layout && this.renderer) {
 						this.renderer.setData(this.graph, this.layout, this.radial().labelVisibility, this.radial().showRingGuides);
-						if (previous) this.renderer.setView(previous.view.centerX, previous.view.centerY, previous.view.zoom);
+						if (previous) {
+							const { centerX, centerY, zoom, rotation } = previous.view;
+							this.renderer.setView(centerX, centerY, zoom, rotation);
+							this.syncRotationControl?.(rotation);
+						}
 					}
 					this.applyActiveState();
 				}
@@ -245,19 +262,52 @@ export class Radial2DController extends Component {
 	private async rebuildNow(reason: string, token: number): Promise<void> {
 		if (this.disposed || token !== this.rebuildToken) return;
 		const radial = { ...this.radial() };
-		const shouldReveal = ['start', 'manual', 'root', 'focus', 'atlas', 'complete', 'history'].includes(reason);
-		const loadingText = this.t('loading.radial');
+		const shouldReveal = ['manual', 'root', 'focus', 'atlas', 'complete', 'history'].includes(reason);
 		if (shouldReveal) {
 			this.index.computation.cancelLayout();
 			this.revealPending = true;
-			this.renderer?.showLoadingMask(loadingText);
+			this.renderer?.showLoadingMask(this.t('loading.radial'));
 			await animationFrames(2);
 			if (this.disposed || token !== this.rebuildToken) return;
 		}
 		const indexSettings = this.state.showCompleteRoot ? { ...radial, includeUnresolvedLinks: true } : radial;
 		if (reason === 'manual') this.index.invalidate();
-		if (!await this.index.ensureReady(indexSettings)) return;
+		if (!await this.index.ensureReady(indexSettings) || this.disposed || token !== this.rebuildToken) return;
+		const model = this.index.model;
+		this.firstLayoutPending = !this.graph;
+		const surface = this.firstLayoutPending && this.renderer ? this.prepareSurface(token) : undefined;
+		let [scene] = await Promise.all([this.prepareScene(radial, token), surface]);
 		if (this.disposed || token !== this.rebuildToken) return;
+		if (this.firstLayoutPending) {
+			// Fold late metadata into the first frame. Allow one replacement so a
+			// continuously edited vault cannot keep cancelling every cold layout.
+			this.firstLayoutPending = false;
+			if (this.index.needsRefresh && !await this.index.ensureReady(indexSettings)) return;
+			if (this.disposed || token !== this.rebuildToken) return;
+			// An edit reverted during the refresh can leave the model unchanged
+			// even though its in-flight layout was already cancelled.
+			if (!scene || model !== this.index.model) {
+				scene = await this.prepareScene(radial, token);
+				if (this.disposed || token !== this.rebuildToken) return;
+			}
+		}
+		if (!scene || !Number.isFinite(scene.layout.width) || !Number.isFinite(scene.layout.height) || !scene.layout.positions.size) {
+			throw new Error('The radial layout has no drawable bounds');
+		}
+		this.commitScene(reason, radial, scene);
+		if (this.index.needsRefresh) this.redrawSoon();
+	}
+
+	private async prepareSurface(token: number): Promise<void> {
+		// Separate WebGL allocation from graph construction and worker transfer.
+		// The worker can solve the layout while the graphics context starts.
+		await animationFrames(1);
+		if (this.disposed || token !== this.rebuildToken) return;
+		this.resizeRenderer(false);
+		this.renderer?.prepare();
+	}
+
+	private async prepareScene(radial: RadialSettings, token: number): Promise<RadialScene | null> {
 		this.state.hoverHighlightMode = this.radial().hoverHighlightMode;
 		this.state.labelVisibility = radial.labelVisibility;
 		if (this.state.showCompleteRoot) this.applyCompleteMapState();
@@ -287,10 +337,11 @@ export class Radial2DController extends Component {
 				swirlStrength: radial.swirlStrength,
 			}, (stage) => report(stage === 'spacing' ? 'loading.radialSpacing' : 'loading.radialRouting'));
 		}
-		if (this.disposed || token !== this.rebuildToken) return;
-		if (!layout || !Number.isFinite(layout.width) || !Number.isFinite(layout.height) || !layout.positions.size) {
-			throw new Error('The radial layout has no drawable bounds');
-		}
+		return layout ? { graph, layoutGraph, layout } : null;
+	}
+
+	private commitScene(reason: string, radial: RadialSettings, { graph, layoutGraph, layout }: RadialScene): void {
+		const firstScene = !this.graph;
 		// Capture the current camera after computation so panning during a rebuild survives.
 		// A metadata refresh can finish an in-flight navigation or first load.
 		// Only an already displayed map without pending navigation owns this camera.
@@ -307,13 +358,12 @@ export class Radial2DController extends Component {
 		const renderer = this.renderer;
 		const navigation = this.pendingNavigation;
 		const restoredView = navigation?.type === 'restore' ? navigation.entry.view : null;
-		let revealRootId: string | null = null;
 		renderer?.beginRenderBatch();
 		try {
 			renderer?.setData(graph, this.layout, radial.labelVisibility, radial.showRingGuides);
 			this.resizeRenderer(!preserveView && !restoredView);
 			if (restoredView) {
-				renderer?.setView(restoredView.centerX, restoredView.centerY, restoredView.zoom);
+				renderer?.setView(restoredView.centerX, restoredView.centerY, restoredView.zoom, restoredView.rotation);
 				this.needsFit = false;
 			} else if (preserveView) {
 				const nextAnchorPoint = preserveAnchorId !== null ? (this.layout.positions.get(preserveAnchorId) ?? this.layout.positions.get(ROOT_ID) ?? null) : null;
@@ -331,14 +381,13 @@ export class Radial2DController extends Component {
 				}
 			}
 			this.applyActiveState();
-			if (reveal) revealRootId = graph.rootId;
+			// The first frame is the finished overview. For later navigation,
+			// set the reveal depth before flushing, so no full-map frame precedes it.
+			if (!firstScene && reveal) renderer?.playRevealFromRoot(graph.rootId, this.t('loading.radial'));
 		} finally {
 			renderer?.endRenderBatch();
 		}
-		if (reveal && !this.disposed && token === this.rebuildToken) {
-			if (revealRootId !== null) renderer?.playRevealFromRoot(revealRootId, loadingText);
-			else renderer?.clearLoadingMask(true);
-		}
+		if (firstScene) renderer?.clearLoadingMask(true);
 		if (navigation?.type === 'restore') this.history.go(navigation.direction);
 		this.pendingNavigation = null;
 		this.recordHistory(navigation?.type === 'push');
@@ -420,31 +469,27 @@ export class Radial2DController extends Component {
 	}
 
 	private registerVaultEvents(): void {
-		const invalidate = () => {
-			this.index.invalidate();
-			this.redrawSoon();
+		const invalidate = (kind: 'structure' | 'links') => {
+			const checkFirstLayout = this.firstLayoutPending && !this.index.needsRefresh;
+			this.index.invalidate(kind);
+			if (this.graph) this.redrawSoon();
+			else if (checkFirstLayout) {
+				// Check for actual changes before cancelling a cold layout. The
+				// controller also awaits this refresh before publishing the map.
+				void this.index.ensureReady().catch((error: unknown) => {
+					if (!this.disposed) console.error('[mini-world-map] Metadata refresh failed', error);
+				});
+			}
 		};
-		this.registerEvent(this.app.metadataCache.on('resolved', () => {
-			this.index.invalidate('links');
-			if (this.startupSettled) this.redrawSoon();
-		}));
-		this.registerEvent(this.app.vault.on('rename', invalidate));
-		this.registerEvent(this.app.vault.on('delete', invalidate));
-		this.registerEvent(this.app.vault.on('create', invalidate));
+		this.registerEvent(this.app.metadataCache.on('resolved', () => invalidate('links')));
+		this.registerEvent(this.app.vault.on('rename', () => invalidate('structure')));
+		this.registerEvent(this.app.vault.on('delete', () => invalidate('structure')));
+		this.registerEvent(this.app.vault.on('create', () => invalidate('structure')));
 		this.registerEvent(
 			this.app.vault.on('modify', (file) => {
-				if (file instanceof TFile && file.extension === 'md') {
-					this.index.invalidate('links');
-					this.redrawSoon();
-				}
+				if (file instanceof TFile && file.extension === 'md') invalidate('links');
 			}),
 		);
-	}
-
-	private async waitForStartupReady(): Promise<void> {
-		await waitForMetadata(this.app.metadataCache, this);
-		if (this.disposed) return;
-		await animationFrames(2);
 	}
 
 	private bindRendererEvents(): void {
@@ -455,6 +500,7 @@ export class Radial2DController extends Component {
 			return id === null ? undefined : this.graph?.nodesById.get(id);
 		};
 		this.register(bindRadialInput(renderer, {
+			rotated: (rotation) => this.syncRotationControl?.(rotation),
 			hover: (x, y) => this.updateHover(x, y),
 			leave: () => {
 				this.setHover(null, null);
@@ -560,6 +606,7 @@ export class Radial2DController extends Component {
 	private renderPanel(): void {
 		if (!this.panelBody) return;
 		const graph = this.graph;
+		this.syncRotationControl = null;
 		this.panelBody.empty();
 		if (this.statsEl) {
 			this.statsEl.setText(graph
@@ -827,11 +874,44 @@ export class Radial2DController extends Component {
 		this.button(row2, this.t('view.focus'), () => this.focusActiveNote(), this.state.mode === 'focus', this.t('view.focus.desc'));
 		this.button(row2, this.t('view.vaultRoot'), () => this.resetToRoot(), false, this.t('view.vaultRoot.desc'));
 		this.button(row2, this.t('view.completeMap'), () => this.showCompleteMap(), this.state.showCompleteRoot, this.t('view.completeMap.desc'));
+		this.renderRotationControls(parent);
 		this.select(parent, this.t('view.theme'), this.radial().colorScheme, colorSchemeOptions(this.settings.language), (value) => {
 			this.radial().colorScheme = normalizeColorScheme(value);
 			this.saveSoon();
 			this.syncThemeClass();
 		}, this.t('view.theme.desc'));
+	}
+
+	private renderRotationControls(parent: HTMLElement): void {
+		const renderer = this.renderer;
+		if (!renderer) return;
+		const label = this.t('view.rotation');
+		const field = parent.createEl('label', {
+			cls: 'mwm-panel-field mwm-rotation', attr: { title: this.t('view.rotation.desc') },
+		});
+		field.createSpan({ text: label });
+		const slider = field.createEl('input', {
+			attr: { type: 'range', min: '-180', max: '180', step: '1', 'aria-label': label },
+		});
+		const value = field.createSpan({ cls: 'gx-slider-value' });
+		const actions = parent.createDiv({ cls: 'galaxy-panel-row mwm-rotation-actions' });
+		actions.createSpan({ text: this.t('view.rotation.hint') });
+		const rotateTo = (rotation: number) => {
+			const { centerX, centerY, zoom } = renderer.getView();
+			renderer.setView(centerX, centerY, zoom, rotation);
+			this.syncRotationControl?.(renderer.getView().rotation);
+		};
+		slider.addEventListener('input', () => rotateTo(slider.valueAsNumber * Math.PI / 180));
+		this.button(actions, this.t('view.rotate180'), () => rotateTo(renderer.getView().rotation + Math.PI));
+		const reset = this.button(actions, this.t('view.resetRotation'), () => rotateTo(0));
+		this.syncRotationControl = (rotation) => {
+			const degrees = Math.round(rotation * 180 / Math.PI);
+			slider.value = String(degrees);
+			slider.setAttr('aria-valuetext', degrees + '°');
+			value.setText(degrees + '°');
+			reset.disabled = rotation === 0;
+		};
+		this.syncRotationControl(renderer.getView().rotation);
 	}
 
 	async openSearch(): Promise<void> {
@@ -1574,6 +1654,7 @@ export class Radial2DController extends Component {
 		this.layout = null;
 		this.layoutGraph = null;
 		this.languageButton = null;
+		this.syncRotationControl = null;
 		this.index.dispose();
 		this.contentEl.removeClass('mwm-radial-mode');
 		this.contentEl.empty();

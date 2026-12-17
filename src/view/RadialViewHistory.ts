@@ -1,8 +1,9 @@
 import type { VisibleGraphState } from '../world/types';
+import type { RadialCameraView } from '../render/radialCamera';
 
 export interface RadialViewEntry {
 	state: VisibleGraphState;
-	view: { centerX: number; centerY: number; zoom: number };
+	view: RadialCameraView;
 }
 
 /** Navigation stores small view descriptions, never graphs or render resources. */

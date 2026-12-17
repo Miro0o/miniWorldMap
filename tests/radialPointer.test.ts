@@ -24,28 +24,62 @@ function fixture() {
 		getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
 		focus() {}, setPointerCapture() {}, releasePointerCapture() {},
 	};
-	const view = { centerX: 0, centerY: 0, zoom: 1 };
-	const setView = vi.fn((centerX: number, centerY: number, zoom: number) => Object.assign(view, { centerX, centerY, zoom }));
-	const activate = vi.fn(), hover = vi.fn();
+	const view = { centerX: 0, centerY: 0, zoom: 1, rotation: 0 };
+	const setView = vi.fn((centerX: number, centerY: number, zoom: number, rotation = view.rotation) => Object.assign(view, { centerX, centerY, zoom, rotation }));
+	const activate = vi.fn(), hover = vi.fn(), rotated = vi.fn();
 	const controller = new Radial2DController({} as App, { empty() {}, removeClass() {} } as unknown as HTMLElement,
 		mergeSettings(null), () => {}, () => {}, () => {});
 	controllers.push(controller);
 	controller.load();
 	Object.assign(controller, {
-		renderer: { domElement: canvas, getView: () => ({ ...view }), setView, clampZoom: (zoom: number) => zoom, dispose() {} },
-		activateAt: activate, updateHover: hover,
+		renderer: { domElement: canvas, getView: () => ({ ...view }), setView, clampZoom: (zoom: number) => zoom,
+			beginRenderBatch() {}, endRenderBatch() {}, dispose() {} },
+		activateAt: activate, updateHover: hover, syncRotationControl: rotated,
 	});
 	(controller as unknown as { bindRendererEvents(): void }).bindRendererEvents();
-	const emit = (name: string, pointerId = 1, clientX = 0, clientY = 0, button = 0) => {
-		handlers.get(name)?.({ pointerId, clientX, clientY, button } as PointerEvent);
+	const emit = (name: string, pointerId = 1, clientX = 0, clientY = 0, button = 0, shiftKey = false) => {
+		handlers.get(name)?.({ pointerId, clientX, clientY, button, shiftKey } as PointerEvent);
 	};
 	const wheel = (clientX: number, clientY: number, deltaY: number) => {
 		handlers.get('wheel')?.({ clientX, clientY, deltaY, preventDefault() {} } as unknown as PointerEvent);
 	};
-	return { emit, activate, hover, view, setView, wheel, controller };
+	return { emit, activate, hover, rotated, view, setView, wheel, controller };
 }
 
 describe('2D pointer lifecycle', () => {
+	it('turns an upward path down with a Shift drag and preserves the camera center and zoom', () => {
+		const { emit, view, activate, hover, rotated, setView } = fixture();
+		Object.assign(view, { centerX: 120, centerY: -70, zoom: 2 });
+		emit('pointerdown', 1, 400, 100, 0, true);
+		emit('pointermove', 1, 500, 150);
+		emit('pointermove', 1, 600, 300);
+		vi.advanceTimersByTime(16);
+		expect(setView).toHaveBeenCalledOnce();
+		expect(rotated).toHaveBeenLastCalledWith(Math.PI / 2);
+		emit('pointermove', 1, 400, 500);
+		emit('pointerup', 1, 400, 500);
+		expect(view).toEqual({ centerX: 120, centerY: -70, zoom: 2, rotation: Math.PI });
+		expect(hover).toHaveBeenCalledExactlyOnceWith(400, 500);
+		expect(activate).not.toHaveBeenCalled();
+	});
+
+	it('pans in screen directions and keeps the wheel anchor fixed on a rotated map', () => {
+		const { emit, view, wheel } = fixture();
+		Object.assign(view, { rotation: Math.PI / 2, zoom: 2 });
+		emit('pointerdown');
+		emit('pointermove', 1, 40, 20);
+		emit('pointerup', 1, 40, 20);
+		expect(view.centerX).toBeCloseTo(-10);
+		expect(view.centerY).toBeCloseTo(-20);
+		// At 90° clockwise, +world X points down and +world Y points right.
+		wheel(500, 360, -120);
+		vi.advanceTimersByTime(16);
+		expect(view.rotation).toBe(Math.PI / 2);
+		expect(view.zoom).toBeCloseTo(2.9);
+		expect((30 - view.centerY) * view.zoom).toBeCloseTo(100);
+		expect((20 - view.centerX) * view.zoom).toBeCloseTo(60);
+	});
+
 	it('composes wheel events around their individual anchors with one camera update', () => {
 		const { wheel, view, setView } = fixture();
 		wheel(500, 310, -120);
@@ -89,7 +123,7 @@ describe('2D pointer lifecycle', () => {
 		emit('pointerdown');
 		emit('pointermove', 1, 10, 20);
 		emit('pointerup', 1, 10, 20);
-		expect(view).toEqual({ centerX: -10, centerY: 20, zoom: 1 });
+		expect(view).toEqual({ centerX: -10, centerY: 20, zoom: 1, rotation: 0 });
 		expect(activate).not.toHaveBeenCalled();
 	});
 
@@ -102,7 +136,7 @@ describe('2D pointer lifecycle', () => {
 		emit('pointercancel', 2);
 		emit('pointermove', 1, 10, 20);
 		emit('pointerup', 1, 10, 20);
-		expect(view).toEqual({ centerX: -10, centerY: 20, zoom: 1 });
+		expect(view).toEqual({ centerX: -10, centerY: 20, zoom: 1, rotation: 0 });
 		expect(activate).not.toHaveBeenCalled();
 	});
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BufferGeometry, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, OrthographicCamera, Points, Scene, ShaderMaterial } from 'three';
+import { BufferGeometry, LineBasicMaterial, LineSegments, Mesh, OrthographicCamera, Points, Scene, ShaderMaterial } from 'three';
 import { MIN_RADIAL_ZOOM, RadialRenderer, emptyActiveState, type RadialResolvedScheme } from '../src/render/RadialRenderer';
 import type { RadialLayout, RadialPoint } from '../src/layout/radial/layoutRadial';
 import type { VisibleWorldGraph, WorldEdge, WorldNode } from '../src/world/types';
@@ -7,7 +7,7 @@ import type { VisibleWorldGraph, WorldEdge, WorldNode } from '../src/world/types
 type EdgeRenderer = Pick<RadialRenderer, 'setView' | 'setActive'> & {
 	hierarchySegments: LineSegments<BufferGeometry, LineBasicMaterial>;
 	linkSegments: LineSegments<BufferGeometry, LineBasicMaterial>;
-	highlightSegments: Mesh<BufferGeometry, MeshBasicMaterial>;
+	highlightSegments: Mesh<BufferGeometry, LineBasicMaterial>;
 	nodePoints: Points<BufferGeometry, ShaderMaterial>;
 	buildEdges(edges: WorldEdge[], kind: 'hierarchy' | 'links'): void;
 	buildNodes(graph: VisibleWorldGraph, layout: RadialLayout): void;
@@ -109,6 +109,9 @@ describe.each(['day', 'night'] as const)('%s link zoom fading', (scheme) => {
 			pinnedNodeIds: new Set(['0']),
 		};
 		r.setActive(active, 'hover');
+		expect(r.highlightSegments.material.type).toBe(r.hierarchySegments.material.type);
+		expect(r.highlightSegments.material.vertexColors).toBe(true);
+		expect(r.highlightSegments.isMesh).toBe(true);
 		const highlightOpacity = r.highlightSegments.material.opacity;
 		const highlightedVertices = r.highlightSegments.geometry.getAttribute('position').count;
 		expect(highlightedVertices).toBeGreaterThan(0);

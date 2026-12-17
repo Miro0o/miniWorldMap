@@ -24,7 +24,7 @@ Each build independently laid out the same input. The new compact layout distrib
 | Hierarchy | 0.96 → 1.51 CSS px | 89.6° → 59.0° |
 | Hierarchy with estimated links | 0.75 → 1.35 CSS px | 87.5° → 56.5° |
 
-At overview scale several thousand node centers can still be closer together than their rendered diameters. The measurements above predate collision filtering for highlighted labels. The 2D renderer now hides overlapping names during hover, selection and pinning while keeping the highlighted nodes and routes visible.
+At overview scale several thousand node centers can still be closer together than their rendered diameters. The measurements above predate collision filtering for highlighted labels. During hover, selection and pinning, the 2D renderer shows all highlighted names in each connected group of up to five overlapping labels. In larger groups only the current hovered or selected node keeps its name visible. All highlighted nodes and routes remain visible.
 
 ## Lifetime checks
 

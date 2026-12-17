@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, Mesh, MeshBasicMaterial } from 'three';
+import { BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, LineBasicMaterial, Mesh } from 'three';
 import type { WorldEdge } from '../world/types';
 import { radialEdgeHighlightKind, type RadialEdgeHighlightKind, type RadialPalette } from './radialAppearance';
 import { edgeZoomDetail } from './radialScale';
@@ -14,13 +14,15 @@ const STRIDE = 18; // Two triangles per line segment, three coordinates per vert
 
 /** One mesh per scene. Capacity grows only when a longer path is requested.
  * Changing the zoom updates only positions. Pan is a camera operation. */
-export class RadialHighlightMesh extends Mesh<BufferGeometry, MeshBasicMaterial> {
+export class RadialHighlightMesh extends Mesh<BufferGeometry, LineBasicMaterial> {
 	private capacity = 0;
 	private paths: EdgeVisual[] = [];
 	private readonly colors: Record<RadialEdgeHighlightKind, Color>;
 
 	constructor(palette: RadialPalette) {
-		super(new BufferGeometry(), new MeshBasicMaterial({
+		// Mesh still draws triangles for width. Use the edges' vertex-color
+		// shader so the first hover can reuse the program from the overview.
+		super(new BufferGeometry(), new LineBasicMaterial({
 			vertexColors: true, transparent: true, opacity: palette.highlightOpacity, depthWrite: false, depthTest: false,
 		}));
 		this.colors = {

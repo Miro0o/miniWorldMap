@@ -166,6 +166,24 @@ describe('background world computation', () => {
 		expect(cache.get('third')).toBeUndefined();
 	});
 
+	it('keeps route, ring and bounds edits local to each cache client', () => {
+		const cache = new RadialLayoutCache();
+		const graph = buildVisibleWorldGraph(buildWorldMap(snapshot.records.slice(0, 2), snapshot.resolved, {}, snapshot.settings),
+			defaultVisibleGraphState(DEFAULT_RADIAL_SETTINGS));
+		const layout = compute({ type: 'layout', graph, options: { ringSpacing: 1160, nodeSpacing: 144, swirlStrength: 0 } }) as RadialLayout;
+		const expected = structuredClone(layout);
+		const edit = (copy: RadialLayout) => {
+			copy.rings[0]!.radius++;
+			copy.routes.get(graph.linkEdges[0]!.id)!.centerX++;
+			copy.bounds.minX++;
+		};
+		cache.set('scene', layout);
+		edit(layout);
+		expect(cache.get('scene')).toEqual(expected);
+		edit(cache.get('scene')!);
+		expect(cache.get('scene')).toEqual(expected);
+	});
+
 	it('shares identical pending layouts without coalescing changed layout options', async () => {
 		vi.stubGlobal('Worker', FakeWorker);
 		const computation = new WorldMapComputation();

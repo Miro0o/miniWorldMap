@@ -39,9 +39,9 @@ The goal is to complement Obsidian's native Graph View and conventional mind-map
 - **Pinned paths:** pin each highlighted 2D route once, toggle its visibility, or enter a dedicated grouping mode to organize routes across one or more groups.
 - **Navigation:** double-click a 2D note to open it; use `Ctrl`/`Cmd` while opening to use a split pane.
 - **Context actions:** right-click 2D nodes to open notes, focus notes, use folders as roots, open representative folder notes, or pin paths.
-- **Canvas controls:** pan, zoom, fit, rebuild, return to vault root, switch language, and switch render modes.
+- **Canvas controls:** pan, zoom, rotate the 2D map, fit, rebuild, return to vault root, switch language, and switch render modes.
 - **3D performance handling:** uses a worker layout when available, falls back to the main thread if needed, stores settled positions for warm starts, and can auto-drop to a lower quality tier.
-- **Visual customization:** tune 2D labels, ring guides, spin, color scheme, legend items, and link budgets; tune 3D bloom, physics, node size, link opacity, twinkle, size mode, theme, color theme, cruise, and quality.
+- **Visual customization:** tune 2D labels, ring guides, ring twist, color scheme, legend items, and link budgets. Tune 3D bloom, physics, node size, link opacity, twinkle, size mode, theme, color theme, cruise, and quality.
 - **Imported Obsidian graph colors:** 3D mode can import color groups from `.obsidian/graph.json` and shuffle or apply bundled color themes.
 - **Panel language:** English and Chinese are available for both 2D and 3D panels.
 - **Local-only indexing:** builds the map from your local vault metadata without network services or telemetry.
@@ -60,7 +60,8 @@ Useful 2D interactions:
 - Click a node or link to pin the highlight and inspect it in the side panel.
 - Double-click a note to open it.
 - Double-click a folder to make it the atlas root.
-- Use the arrow buttons beside the language button to go back or forward through 2D map views, restoring each view's pan and zoom. Re-entering a map clears the previous node or link selection. Opening a new map after going back replaces the forward history. Up to 100 views are remembered while the 2D view stays open; panning, zooming and display adjustments update the current view without adding history entries.
+- Hold `Shift` and drag around the center of the canvas to rotate the map. Labels stay upright. In **View**, choose **Rotate 180°** to turn an upward path downward, use the **Map rotation** slider to fine-tune the angle, or choose **Reset angle** to return to 0° without changing the zoom or center.
+- Use the arrow buttons beside the language button to go back or forward through 2D map views, restoring each view's pan, zoom, and rotation. Re-entering a map clears the previous node or link selection. Opening a new map after going back replaces the forward history. Up to 100 views are remembered while the 2D view stays open. Panning, zooming, rotating, and display adjustments update the current view without adding history entries.
 - Use **Full current root** to expand every hierarchy level and available note link without jumping back to the vault root.
 - Right-click a node for node actions.
 - Pan and zoom the canvas to move through large maps.
@@ -85,7 +86,7 @@ Global plugin settings include:
 - 2D note-link overlay visibility.
 - 2D hover highlight mode, including **All links**, and hoverable items.
 - 2D label visibility.
-- 2D ring spin.
+- 2D ring twist, which adjusts how branches bend between levels.
 - 2D unresolved link handling.
 - Ignored folders.
 

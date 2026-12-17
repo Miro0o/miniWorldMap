@@ -701,6 +701,14 @@
 	z-index: 2;
 	font-weight: 700;
 	color: var(--mwm-radial-label-root, #fff4d6);
+}
+
+.mwm-radial-label.is-active {
+	z-index: 3;
+}
+
+.mwm-radial-label.is-root,
+.mwm-radial-label.is-active {
 	text-shadow:
 		-1px 0 0 var(--mwm-radial-bg, #10131a),
 		1px 0 0 var(--mwm-radial-bg, #10131a),
@@ -905,6 +913,35 @@
 
 .mwm-panel-field-stack {
 	grid-template-columns: minmax(0, 1fr);
+}
+
+.mwm-rotation {
+	grid-template-columns: auto minmax(0, 1fr) 5ch;
+}
+
+.mwm-rotation input[type='range'] {
+	margin: 0;
+	accent-color: var(--interactive-accent);
+}
+
+.mwm-rotation .gx-slider-value {
+	text-align: end;
+	font-variant-numeric: tabular-nums;
+}
+
+.mwm-rotation-actions {
+	align-items: center;
+}
+
+.mwm-rotation-actions > span {
+	flex: 1 1 auto;
+	color: var(--text-muted);
+	font-size: 11px;
+}
+
+.mwm-rotation-actions button {
+	flex: 1 1 auto;
+	min-height: 30px;
 }
 
 .mwm-panel-field > span,
@@ -1586,6 +1623,8 @@
 	translate: -50% -50%;
 	padding: 8px 14px;
 	border-radius: 8px;
+	font-size: 13px;
+	letter-spacing: 0.3em;
 	background: var(--mwm-radial-bg, var(--background-primary));
 	color: var(--mwm-radial-label, #aeb8d0);
 	text-shadow: 0 1px 6px var(--mwm-radial-label-shadow, rgba(0, 0, 0, 0.92));
@@ -1593,7 +1632,18 @@
 	pointer-events: none;
 }
 
-.mwm-radial-host:not(.is-radial-preparing) .mwm-radial-loading {
+/* Fade one opaque layer over the finished canvas and labels together.
+   Keep the floating controls accessible throughout startup. */
+.mwm-radial-loading.is-initial {
+	inset: 0;
+	z-index: 5;
+	translate: none;
+	display: grid;
+	place-items: center;
+	border-radius: 0;
+}
+
+.mwm-radial-host:not(.is-radial-preparing) .mwm-radial-loading:not(.is-initial) {
 	top: 12px;
 	translate: -50% 0;
 	border: 1px solid var(--background-modifier-border);

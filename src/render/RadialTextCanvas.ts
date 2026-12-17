@@ -1,10 +1,17 @@
 import workerSource from 'worker:./radialTextWorker.ts';
+import { RadialTransform } from './radialCamera';
 import type { LabelView, PlacedLabel } from './radialLabelPlacement';
 import { PAN_MARGIN, RadialTextPainter, type TextFrame, type TextStyle } from './radialText';
 
 interface Job {
 	frame: TextFrame;
 	selection: ReadonlySet<string>;
+}
+
+// Rotating a cached bitmap would also turn the glyphs. Wait for upright text
+// at the new node positions, including when the old paint is still in flight.
+function canTransform(job: Job | null, next: Job): boolean {
+	return job?.selection === next.selection && job.frame.view.rotation === next.frame.view.rotation;
 }
 
 export function radialTextStyle(root: HTMLElement): TextStyle {
@@ -68,11 +75,11 @@ export class RadialTextCanvas {
 			height: Math.ceil((view.height + 2 * PAN_MARGIN) * ratio),
 		};
 		for (let i = 0; i < count; i++) {
-			const { root, node, x, y, fontSize, maxWidth, strong, opacity } = labels[i]!;
-			if (!root) frame.items.push({ title: node.title, x, y, fontSize, maxWidth, strong, opacity });
+			const { root, active, node, x, y, fontSize, maxWidth, strong, opacity } = labels[i]!;
+			if (!root && !active) frame.items.push({ title: node.title, x, y, fontSize, maxWidth, strong, opacity });
 		}
 		this.requested = { frame, selection };
-		if (this.displayed?.selection === selection) {
+		if (canTransform(this.displayed, this.requested)) {
 			if (this.transform(frame)) return;
 		} else {
 			this.element.hidden = true;
@@ -134,8 +141,8 @@ export class RadialTextCanvas {
 		this.finishPaint();
 		try {
 			if (!latest || !job) return;
-			if (this.displayed?.selection === latest.selection && this.transform(latest.frame)) return;
-			if (job.selection === latest.selection) {
+			if (canTransform(this.displayed, latest) && this.transform(latest.frame)) return;
+			if (canTransform(job, latest)) {
 				this.resize(job.frame);
 				this.ctx.clearRect(0, 0, job.frame.width, job.frame.height);
 				this.ctx.drawImage(bitmap, 0, 0);
@@ -162,8 +169,10 @@ export class RadialTextCanvas {
 		const current = this.displayed!.frame;
 		const a = current.view, b = next.view;
 		const scale = b.zoom / a.zoom;
-		const dx = (a.centerX - b.centerX) * b.zoom + b.width / 2 + PAN_MARGIN - scale * (a.width / 2 + PAN_MARGIN);
-		const dy = (b.centerY - a.centerY) * b.zoom + b.height / 2 + PAN_MARGIN - scale * (a.height / 2 + PAN_MARGIN);
+		const screen = new RadialTransform(b.rotation, b.zoom);
+		const x = a.centerX - b.centerX, y = a.centerY - b.centerY;
+		const dx = screen.x(x, y) + b.width / 2 + PAN_MARGIN - scale * (a.width / 2 + PAN_MARGIN);
+		const dy = screen.y(x, y) + b.height / 2 + PAN_MARGIN - scale * (a.height / 2 + PAN_MARGIN);
 		this.element.style.transform = `translate(${dx}px, ${dy}px) scale(${scale})`;
 		this.element.hidden = false;
 		if (current === next) return true;

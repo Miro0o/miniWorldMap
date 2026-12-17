@@ -4,12 +4,12 @@ import type { PlacedLabel } from '../src/render/radialLabelPlacement';
 import { wrapRadialText, type TextFrame } from '../src/render/radialText';
 import type { WorldNode } from '../src/world/types';
 
-const view = { width: 900, height: 600, centerX: 0, centerY: 0, zoom: 1 };
+const view = { width: 900, height: 600, centerX: 0, centerY: 0, zoom: 1, rotation: 0 };
 
 function labels(title: string, x = 100): PlacedLabel[] {
 	return Array.from({ length: 300 }, (_, i) => ({
 		node: { id: title + i, title: title + i } as WorldNode,
-		x, y: i, maxWidth: 120, fontSize: 12, opacity: 0.96, strong: i < 36, direct: true, dim: false, root: false,
+		x, y: i, maxWidth: 120, fontSize: 12, opacity: 0.96, strong: i < 36, direct: true, dim: false, root: false, active: false,
 	}));
 }
 
@@ -33,15 +33,16 @@ function layerFixture() {
 		},
 		createElement: () => Object.assign(element, { ownerDocument }),
 	};
-	const root = { ownerDocument, createDiv: () => ({ remove() {} }), prepend: vi.fn(), empty: vi.fn() };
-	const layer = new RadialLabelLayer(root as unknown as HTMLElement, new Map());
+	const root = { ownerDocument, createDiv: () => ({ style: {}, setText() {}, remove() {} }), prepend: vi.fn(), empty: vi.fn() };
+	const elements = new Map<string, HTMLElement>();
+	const layer = new RadialLabelLayer(root as unknown as HTMLElement, elements);
 	const finish = () => {
 		const bitmap = { close: vi.fn() };
 		worker.onmessage({ data: bitmap });
 		expect(bitmap.close).toHaveBeenCalledOnce();
 		return bitmap;
 	};
-	return { worker, context, element, layer, finish };
+	return { worker, context, element, elements, layer, finish };
 }
 
 beforeEach(() => {
@@ -54,6 +55,41 @@ afterEach(() => {
 });
 
 describe('dense radial text layer', () => {
+	it('discards paints from the previous angle and reuses text on a rotated pan', () => {
+		const { worker, layer, element, context, finish } = layerFixture();
+		const selection = new Set(['active']);
+		layer.draw(labels('n'), view, selection);
+		finish();
+		layer.draw(labels('n'), { ...view, rotation: 0.1 }, selection);
+		expect(element.hidden).toBe(true);
+		const rotated = { ...view, rotation: Math.PI / 2 };
+		layer.draw(labels('n'), rotated, selection);
+		finish();
+		expect(element.hidden).toBe(true);
+		expect(context.drawImage).toHaveBeenCalledOnce();
+		finish();
+		expect(element.hidden).toBe(false);
+		layer.draw(labels('n', 90), { ...rotated, centerY: 10 }, selection);
+		expect(worker.postMessage).toHaveBeenCalledTimes(3);
+		expect(element.style).toMatchObject({ transform: 'translate(-10px, 0px) scale(1)' });
+		layer.reset();
+	});
+
+	it('shows the active name immediately and omits it from the background canvas', () => {
+		const { worker, layer, elements, finish } = layerFixture();
+		const batch = labels('note');
+		batch[10]!.active = true;
+		layer.draw(batch, view, new Set(['note10']));
+		expect([...elements.keys()]).toEqual(['note10']);
+		expect(elements.get('note10')!.className).toContain('is-active');
+		const { items } = worker.postMessage.mock.calls[0]![0];
+		expect(items).toHaveLength(batch.length - 1);
+		expect(items.some((item) => item.title === 'note10')).toBe(false);
+		finish();
+		expect([...elements.keys()]).toEqual(['note10']);
+		layer.reset();
+	});
+
 	it('paints only the latest selection after a burst and closes obsolete frames', () => {
 		const { worker, context, layer, finish, element } = layerFixture();
 		for (const prefix of ['first', 'skipped', 'last']) layer.draw(labels(prefix), view, new Set([prefix]));
